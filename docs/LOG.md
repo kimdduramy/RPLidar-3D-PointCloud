@@ -11,6 +11,15 @@
 
 ---
 
+## 2026-12-10 · 팀원들이 문서·3D를 못 봄 (Claude 로그인 필요) — 해결
+
+- **증상:** Claude에서 만든 문서와 3D 뷰어 링크는 Claude 계정으로 로그인해야 열려서 팀원들이 못 봄.
+- **해결:** 같은 내용을 공개 저장소에 올림.
+  - 실행 단계: `docs/RUN_2D.md`, 시행착오 기록: `docs/LOG.md` (깃허브에서 바로 보임)
+  - 3D 뷰어: `docs/3d/walk11.html` → 로그인 없이 보는 주소
+    https://raw.githack.com/kimdduramy/rplidar-3d-pointcloud/main/docs/3d/walk11.html
+- **참고:** 깃허브 Pages(정식 주소)는 저장소 Settings → Pages에서 `main` / `/docs`로 켜야 함. Claude 작업 환경에서는 권한이 없어 못 켬.
+
 ## 2026-12-10 · 기울인 녹화(walk11)로 첫 3D 만들기 — 실험 중
 
 - **방법 (`laptop/tilt3d.py`):** 기울인 라이다 한 바퀴 = 비스듬한 단면 한 장. 위치는 같은 코스를 수평으로 걸은 walk10의
