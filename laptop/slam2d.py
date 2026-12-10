@@ -211,6 +211,8 @@ def run_slam(scans, a):
             step = pose - poses[-1]
             step[2] = wrap(step[2])
             vel = 0.5 * vel + 0.5 * step / dt
+            if score < a.lost_score:
+                vel *= 0.5  # 위치를 놓쳤으면 "계속 같은 속도로 간다"는 예측을 줄여서 엉뚱하게 멀리 미끄러지지 않게
         last_t = t
 
         poses.append(pose)
