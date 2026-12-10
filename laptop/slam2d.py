@@ -76,6 +76,16 @@ def scan_to_points(th_deg, d_mm, a, v_local=(0.0, 0.0), omega=0.0, T=0.0):
         th = th_deg % 360
         in_blind = (th >= lo) & (th <= hi) if lo <= hi else (th >= lo) | (th <= hi)
         keep &= ~in_blind
+    if a.edge_filter and keep.sum() > 10:
+        # 물체 가장자리에서 빔이 반쯤 걸리면 앞 물체와 뒤 벽 "사이"의 엉뚱한 거리가 나옴 (꼬리처럼 찍힘)
+        # 양옆 각도의 거리와 둘 다 크게 다른 외톨이 점은 버림
+        idx = np.flatnonzero(keep)
+        o = idx[np.argsort(th_deg[idx] % 360)]
+        dd = d[o]
+        prev, nxt = np.roll(dd, 1), np.roll(dd, -1)
+        tol = np.maximum(0.10, 0.05 * dd)
+        lonely = (np.abs(dd - prev) > tol) & (np.abs(dd - nxt) > tol)
+        keep[o[lonely]] = False
     t = np.radians(th_deg[keep])
     pts = np.column_stack([d[keep] * np.cos(t), -d[keep] * np.sin(t)])
     if T > 0:
@@ -225,6 +235,34 @@ def run_slam(scans, a):
     return np.array(poses), np.array(scores), times, map_pts, n_lost
 
 
+# ---------------------------------------------------------------- 지도 청소
+def clean_map(scans, poses, times, a, cell=0.05):
+    """빔이 "지나간" 칸과 "닿은" 칸을 셈. 여러 번 빔이 뚫고 지나간 칸에 찍힌 점은 잔상(가짜)으로 보고 지움.
+    (물체 가장자리, 가는 다리, 지나간 사람 등이 남긴 꼬리 제거)"""
+    hits, miss = {}, {}
+    for (i, _), pose in zip(times, poses):
+        _, th, d = scans[i]
+        dm = d / 1000.0
+        k = (dm >= a.min_range) & (dm <= a.max_range)
+        tt = np.radians(th[k])
+        dirs = np.column_stack([np.cos(tt), -np.sin(tt)])
+        c, sn = np.cos(pose[2]), np.sin(pose[2])
+        dirs = dirs @ np.array([[c, sn], [-sn, c]])
+        ends = pose[:2] + dirs * dm[k][:, None]
+        for key in map(tuple, np.floor(ends / cell).astype(np.int64)):
+            hits[key] = hits.get(key, 0) + 1
+        # 빔이 지나간 칸들 (끝에서 15cm 앞까지만)
+        steps = np.arange(a.min_range, a.max_range, cell)
+        for r, dv in zip(dm[k], dirs):
+            sr = steps[steps < r - 0.15]
+            if len(sr) == 0:
+                continue
+            for key in map(tuple, np.floor((pose[:2] + np.outer(sr, dv)) / cell).astype(np.int64)):
+                miss[key] = miss.get(key, 0) + 1
+    good = [kk for kk, h in hits.items() if h >= 2 and h >= 0.5 * miss.get(kk, 0)]
+    return (np.array(good, dtype=float) + 0.5) * cell
+
+
 # ---------------------------------------------------------------- 결과
 def main():
     ap = argparse.ArgumentParser(description="걸으면서 녹화한 측정값으로 2D 지도 만들기")
@@ -236,6 +274,8 @@ def main():
     ap.add_argument("--blind", type=float, nargs=2, metavar=("FROM", "TO"),
                     help="무시할 라이다 각도 범위(°), 예: 135 225")
     ap.add_argument("--init-sec", type=float, default=2.5, help="처음 가만히 서 있는 시간(초) — 이 동안은 모든 바퀴를 지도에 추가")
+    ap.add_argument("--edge-filter", action="store_true",
+                    help="물체 가장자리의 외톨이 점을 위치 계산 전에 버림 (실험용)")
     ap.add_argument("--voxel", type=float, default=0.05, help="지도 점 간격(m)")
     ap.add_argument("--key-dist", type=float, default=0.15, help="지도에 추가하는 이동 간격(m)")
     ap.add_argument("--key-deg", type=float, default=8.0, help="지도에 추가하는 회전 간격(°)")
@@ -245,6 +285,8 @@ def main():
     ap.add_argument("--lost-score", type=float, default=0.35, help="이보다 낮으면 '위치 놓침'으로 셈")
     ap.add_argument("--max-speed", type=float, default=1.2, help="걷는 최대 속도(m/s)")
     ap.add_argument("--max-turn", type=float, default=120.0, help="몸을 돌리는 최대 속도(°/s)")
+    ap.add_argument("--no-clean", dest="clean", action="store_false",
+                    help="잔상 지우기(지도 청소) 안 함")
     ap.add_argument("--no-show", action="store_true", help="그림 창 띄우지 않기")
     a = ap.parse_args()
 
@@ -275,6 +317,12 @@ def main():
           f" | 위치 놓친 바퀴 {n_lost}개")
     if n_lost > 0.05 * len(poses):
         print("  ⚠ 위치를 놓친 바퀴가 많음 — 더 천천히 걷거나, --blind 로 몸에 가린 방향을 빼보기")
+
+    if a.clean:
+        print("  지도 청소 중 (잔상 지우기)...")
+        n0 = len(map_pts)
+        map_pts = clean_map(scans, poses, times, a)
+        print(f"  지도 점 {n0}개 → {len(map_pts)}개")
 
     base = os.path.splitext(a.file)[0]
     np.savetxt(base + "_map.csv", map_pts, delimiter=",", header="x_m,y_m", comments="", fmt="%.3f")
