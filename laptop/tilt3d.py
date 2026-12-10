@@ -47,10 +47,11 @@ def main():
     ap = argparse.ArgumentParser(description="기울인 라이다 녹화를 3D로 쌓기")
     ap.add_argument("file", help="기울여서 녹화한 walk CSV")
     ap.add_argument("--poses", required=True, help="위치를 빌려올 경로 파일 (slam2d.py가 만든 *_traj.csv)")
-    ap.add_argument("--tilt", default="45", help="기울기(°). auto = 바닥까지 거리와 --height로 추정")
-    ap.add_argument("--height", default="auto",
-                    help="바닥에서 라이다까지 높이(m). auto = 바닥이 높이 0에 오도록 기울기와 바닥까지 거리로 계산")
-    ap.add_argument("--down", default="auto", help="아래를 향한 라이다 각도(°). auto = 가장 가까운 방향")
+    ap.add_argument("--tilt", default="auto", help="기울기(°). auto = 아래 방향 바닥까지 거리와 --height로 계산")
+    ap.add_argument("--height", default="2.0",
+                    help="바닥에서 라이다까지 높이(m). auto = 바닥이 높이 0에 오도록 기울기로 계산")
+    ap.add_argument("--down", default="0",
+                    help="아래로 숙인 쪽의 라이다 각도(°). 0 = 라이다 0° 방향(삼각형 표시)을 숙임. auto = 가장 가까운 방향")
     ap.add_argument("--min-range", type=float, default=0.3)
     ap.add_argument("--max-range", type=float, default=8.0)
     ap.add_argument("--voxel", type=float, default=0.04, help="3D 점 간격(m)")
@@ -67,8 +68,14 @@ def main():
     else:
         down = float(a.down)
         r_down = None
+    def median_range(center):
+        th = np.concatenate([s[1] for s in scans]) % 360
+        d = np.concatenate([s[2] for s in scans]) / 1000.0
+        m = (np.abs(((th - center + 180) % 360) - 180) < 5) & (d >= a.min_range)
+        return float(np.median(d[m])) if m.any() else np.nan
+
     if r_down is None:
-        _, r_down = find_down_direction(scans, a.min_range)
+        r_down = median_range(down)
     # 바닥까지 비스듬한 거리 r_down = 높이 / sin(기울기)  → 둘 중 하나를 알면 나머지가 정해짐
     if a.tilt == "auto":
         height = float(a.height)
@@ -79,6 +86,9 @@ def main():
     a.height = round(float(height), 2)
     print(f"아래를 향한 라이다 각도 {down:.0f}°, 바닥까지 비스듬한 거리 {r_down:.2f}m"
           f" → 기울기 {tilt:.0f}°, 높이 {a.height}m")
+    r_up = median_range(down + 180)  # 반대쪽(위로 들린 쪽) 빔 → 천장 높이로 확인
+    print(f"확인용: 반대쪽 빔 거리 {r_up:.2f}m → 천장 높이 약 {a.height + r_up * np.sin(np.radians(tilt)):.2f}m"
+          " (실제 천장 높이와 비슷하면 가정이 맞는 것)")
 
     # 시간 맞추기: 기울인 녹화 전체 시간을 수평 녹화 전체 시간에 비율로 대응
     t0, t1 = scans[0][0], scans[-1][0]
