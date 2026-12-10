@@ -23,6 +23,7 @@
 config.yaml            설정 (핀 번호, 기울기 범위, 장착 치수) ← 여기만 고치면 됨
 rpi/record_2d.py       [파이] ① 걸으면서 측정값 녹화 → data/walkNN.csv
 laptop/slam2d.py       [노트북] ① 녹화 파일 → 2D 지도 + 경로
+laptop/tilt3d.py       [노트북] 기울인 녹화 + 수평 녹화의 경로 → 3D 포인트클라우드 (실험용)
 rpi/scan_station.py    [파이] 한 위치에서 3D 스캔 → data/posNN.csv
 rpi/test_stepper.py    [파이] 모터만 따로 시험
 rpi/stepper.py         [파이] 28BYJ-48 제어
