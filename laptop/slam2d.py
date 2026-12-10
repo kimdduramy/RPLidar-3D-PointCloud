@@ -157,6 +157,7 @@ def run_slam(scans, a):
     for i, (t, th, d) in enumerate(scans):
         if map_pts is None:  # 첫 바퀴 = 지도의 시작
             pts = scan_to_points(th, d, a)
+            t_start = t
             if len(pts) < 30:
                 continue  # 점이 너무 적은 바퀴는 건너뜀
             pose, score = np.zeros(3), 1.0
@@ -206,7 +207,8 @@ def run_slam(scans, a):
         times.append((i, t))
 
         # 충분히 움직였고 잘 맞은 바퀴만 지도에 추가
-        moved = last_key is None or (np.hypot(*(pose[:2] - last_key[:2])) > a.key_dist
+        # 처음 몇 초(가만히 서 있는 동안)는 잘 맞은 바퀴를 모두 지도에 넣어 촘촘하게 시작
+        moved = last_key is None or t - t_start <= a.init_sec or (np.hypot(*(pose[:2] - last_key[:2])) > a.key_dist
                                      or abs(wrap(pose[2] - last_key[2])) > np.radians(a.key_deg))
         if moved and score >= a.key_score:
             new = transform(pts, pose)
@@ -229,6 +231,7 @@ def main():
     ap.add_argument("--max-range", type=float, default=12.0, help="A1 최대 측정 거리(m)")
     ap.add_argument("--blind", type=float, nargs=2, metavar=("FROM", "TO"),
                     help="무시할 라이다 각도 범위(°), 예: 135 225")
+    ap.add_argument("--init-sec", type=float, default=2.5, help="처음 가만히 서 있는 시간(초) — 이 동안은 모든 바퀴를 지도에 추가")
     ap.add_argument("--voxel", type=float, default=0.05, help="지도 점 간격(m)")
     ap.add_argument("--key-dist", type=float, default=0.15, help="지도에 추가하는 이동 간격(m)")
     ap.add_argument("--key-deg", type=float, default=8.0, help="지도에 추가하는 회전 간격(°)")
@@ -244,11 +247,19 @@ def main():
     dur = scans[-1][0] - scans[0][0]
     print(f"{a.file}: {len(scans)}바퀴, {dur:.0f}초")
 
+    all_d = np.concatenate([d for _, _, d in scans]) / 1000.0
+    near = float((all_d < a.min_range).mean())
+    if near > 0.25:
+        print(f"  ⚠ 측정값의 {near * 100:.0f}%가 {a.min_range}m보다 가까워서 버려짐 — 라이다 바로 옆에 물체나 몸이 있음")
+
     poses, scores, times, map_pts, n_lost = run_slam(scans, a)
     if map_pts is None:
         sys.exit("지도를 만들지 못함 — 점이 너무 적음")
 
-    walked = np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()
+    # 걸은 거리: 바퀴마다의 작은 떨림까지 더하지 않게 1초 간격으로 계산
+    tt = np.array([t for _, t in times])
+    idx = np.searchsorted(tt, np.arange(tt[0], tt[-1], 1.0))
+    walked = np.hypot(*np.diff(poses[np.r_[idx, len(poses) - 1], :2], axis=0).T).sum()
     gap = np.hypot(*(poses[-1, :2] - poses[0, :2]))
     print(f"걸은 거리 {walked:.1f} m | 시작-끝 거리 {gap:.2f} m | 평균 일치율 {scores.mean() * 100:.0f}%"
           f" | 위치 놓친 바퀴 {n_lost}개")

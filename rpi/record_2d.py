@@ -39,9 +39,20 @@ def main():
     if os.path.exists(path):
         path = os.path.join(out_dir, f"{name}_{time.strftime('%H%M%S')}.csv")
 
-    from rplidar import RPLidar  # 라즈베리파이에서만 필요
+    from rplidar import RPLidar, RPLidarException  # 라즈베리파이에서만 필요
 
-    lidar = RPLidar(lid["port"], baudrate=lid["baudrate"])
+    class SafeLidar(RPLidar):
+        """데이터가 2초 넘게 안 오면 멈춰 있지 말고 오류를 내서 다시 시작하게 함
+        (원래 라이브러리는 선이 잠깐 빠지면 영원히 기다림)"""
+        def _read_response(self, dsize):
+            t_wait = time.monotonic()
+            while self._serial.inWaiting() < dsize:
+                if time.monotonic() - t_wait > 2.0:
+                    raise RPLidarException("2초 동안 데이터 없음")
+                time.sleep(0.001)
+            return self._serial.read(dsize)
+
+    lidar = SafeLidar(lid["port"], baudrate=lid["baudrate"])
     print("라이다:", lidar.get_info(), "| 상태:", lidar.get_health())
     lidar.start_motor()
     time.sleep(2.0)  # 회전 속도 안정화
@@ -52,20 +63,37 @@ def main():
     print(f"녹화 시작 → {path}\n  3초 가만히 있다가 걷기 시작. 끝내려면 Ctrl + C")
     with open(path, "w", encoding="utf-8", buffering=1 << 20) as f:
         f.write("scan,t_s,theta_deg,dist_mm,quality\n")
+        n_recover = 0
         try:
-            for i, scan in enumerate(lidar.iter_scans(max_buf_meas=3000)):
-                if i == 0:
-                    continue  # 첫 바퀴는 중간부터 잘려 있음
-                t = time.monotonic() - t0
-                lines = [f"{n_scans},{t:.3f},{ang:.2f},{dist:.1f},{q}\n"
-                         for q, ang, dist in scan if dist > 0 and q > 0]
-                f.writelines(lines)
-                n_scans += 1
-                n_pts += len(lines)
-                now = time.monotonic()
-                if now - last_report >= 5:
-                    print(f"  {t:5.0f}초 | {n_scans}바퀴 ({n_scans / t:.1f}바퀴/초) | 바퀴당 점 {len(lines)}개")
-                    last_report = now
+            while True:
+                try:
+                    for i, scan in enumerate(lidar.iter_scans(max_buf_meas=3000)):
+                        if i == 0:
+                            continue  # 시작 직후 바퀴는 중간부터 잘려 있음
+                        t = time.monotonic() - t0
+                        lines = [f"{n_scans},{t:.3f},{ang:.2f},{dist:.1f},{q}\n"
+                                 for q, ang, dist in scan if dist > 0 and q > 0]
+                        f.writelines(lines)
+                        n_scans += 1
+                        n_pts += len(lines)
+                        now = time.monotonic()
+                        if now - last_report >= 5:
+                            print(f"  {t:5.0f}초 | {n_scans}바퀴 ({n_scans / t:.1f}바퀴/초) | 바퀴당 점 {len(lines)}개")
+                            last_report = now
+                except Exception as e:  # 선이 흔들려 데이터가 깨지거나 끊긴 경우 → 다시 시작
+                    n_recover += 1
+                    print(f"  ⚠ 라이다 데이터 끊김 ({e}) → 다시 시작 [{n_recover}번째]."
+                          " 자주 나오면 라이다 USB 선/커넥터를 고정하세요")
+                    if n_recover > 30:
+                        print("  너무 자주 끊겨서 녹화를 멈춤")
+                        break
+                    try:
+                        lidar.stop()
+                        lidar.clean_input()
+                        lidar.start_motor()
+                    except Exception:
+                        time.sleep(0.5)
+                    time.sleep(1.0)
         except KeyboardInterrupt:
             pass
         finally:
