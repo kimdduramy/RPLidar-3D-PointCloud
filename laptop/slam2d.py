@@ -211,7 +211,8 @@ def run_slam(scans, a):
         # 처음 몇 초(가만히 서 있는 동안)는 잘 맞은 바퀴를 모두 지도에 넣어 촘촘하게 시작
         moved = last_key is None or t - t_start <= a.init_sec or (np.hypot(*(pose[:2] - last_key[:2])) > a.key_dist
                                      or abs(wrap(pose[2] - last_key[2])) > np.radians(a.key_deg))
-        if moved and score >= a.key_score:
+        turning = abs(vel[2]) > np.radians(a.map_turn)  # 빨리 도는 중인 바퀴는 잔상이 생겨서 지도에 안 넣음
+        if moved and score >= a.key_score and not turning:
             new = transform(pts, pose)
             map_pts = voxel(new, a.voxel) if map_pts is None else add_to_map(map_pts, new, a.voxel)
             tree = cKDTree(map_pts)
@@ -240,6 +241,7 @@ def main():
     ap.add_argument("--key-deg", type=float, default=8.0, help="지도에 추가하는 회전 간격(°)")
     ap.add_argument("--min-score", type=float, default=0.55, help="이보다 낮게 맞으면 다시 시도")
     ap.add_argument("--key-score", type=float, default=0.8, help="이 이상 잘 맞은 바퀴만 지도에 추가")
+    ap.add_argument("--map-turn", type=float, default=25.0, help="이보다 빨리(°/s) 도는 동안의 바퀴는 지도에 안 넣음 (회전 잔상 방지)")
     ap.add_argument("--lost-score", type=float, default=0.35, help="이보다 낮으면 '위치 놓침'으로 셈")
     ap.add_argument("--max-speed", type=float, default=1.2, help="걷는 최대 속도(m/s)")
     ap.add_argument("--max-turn", type=float, default=120.0, help="몸을 돌리는 최대 속도(°/s)")
