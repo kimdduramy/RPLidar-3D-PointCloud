@@ -1,5 +1,6 @@
 # 노트북용 (보기 + 합치기). open3d는 Python 3.10~3.12 권장
-open3d
 numpy
+scipy        # 2D 지도(slam2d.py)
 matplotlib
 pyyaml
+open3d       # 3D 보기/합치기 (2D 지도만 할 거면 없어도 됨)
