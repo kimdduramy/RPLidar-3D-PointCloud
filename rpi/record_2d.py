@@ -38,6 +38,7 @@ def main():
     path = os.path.join(out_dir, name + ".csv")
     if os.path.exists(path):
         path = os.path.join(out_dir, f"{name}_{time.strftime('%H%M%S')}.csv")
+        print(f"⚠ {name}.csv 가 이미 있어서 이번 녹화는 {os.path.basename(path)} 로 저장해요 (노트북으로 가져올 때 이 이름!)")
 
     from rplidar import RPLidar, RPLidarException  # 라즈베리파이에서만 필요
 
