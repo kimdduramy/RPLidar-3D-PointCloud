@@ -84,6 +84,8 @@ python laptop/slam2d.py data/walk01.csv
 | `walk01_map.csv` | 지도 점 좌표 (x_m, y_m) |
 | `walk01_traj.csv` | 바퀴마다 위치 (x, y, 방향, 일치율) |
 
+- 녹화 초반(또는 끝부분)을 빼고 싶으면 시간 구간을 정해서 만들어요 (초 단위):
+  `python laptop/slam2d.py data/walk01.csv --start 4.5 --end 43`
 - 가슴 앞에 들고 녹화했다면 몸에 가린 각도를 빼고 다시 만들어 보세요:
   `python laptop/slam2d.py data/walk01.csv --blind 150 210`
 

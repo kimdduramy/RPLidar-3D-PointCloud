@@ -3,6 +3,7 @@
 
   python laptop/slam2d.py data/walk01.csv
   python laptop/slam2d.py data/walk01.csv --blind 135 225   # 뒤쪽(사람 몸) 각도 범위 무시
+  python laptop/slam2d.py data/walk01.csv --start 4.5        # 녹화 시작 후 4.5초부터만 사용
 
 결과 (같은 폴더)
   walk01_map.png   지도 그림 (검은 점 = 벽, 색깔 선 = 걸어간 길)
@@ -227,6 +228,8 @@ def run_slam(scans, a):
 def main():
     ap = argparse.ArgumentParser(description="걸으면서 녹화한 측정값으로 2D 지도 만들기")
     ap.add_argument("file")
+    ap.add_argument("--start", type=float, help="이 시각(초) 이전 측정은 버림 — 녹화 초반을 빼고 싶을 때")
+    ap.add_argument("--end", type=float, help="이 시각(초) 이후 측정은 버림")
     ap.add_argument("--min-range", type=float, default=0.30, help="이보다 가까운 점 무시(m) — 들고 있는 사람 몸")
     ap.add_argument("--max-range", type=float, default=12.0, help="A1 최대 측정 거리(m)")
     ap.add_argument("--blind", type=float, nargs=2, metavar=("FROM", "TO"),
@@ -244,6 +247,11 @@ def main():
     a = ap.parse_args()
 
     scans = load_walk(a.file)
+    if a.start is not None or a.end is not None:  # 원하는 시간 구간만 사용
+        lo = a.start if a.start is not None else -np.inf
+        hi = a.end if a.end is not None else np.inf
+        scans = [s for s in scans if lo <= s[0] <= hi]
+        print(f"  {lo}~{hi}초 구간만 사용")
     dur = scans[-1][0] - scans[0][0]
     print(f"{a.file}: {len(scans)}바퀴, {dur:.0f}초")
 
