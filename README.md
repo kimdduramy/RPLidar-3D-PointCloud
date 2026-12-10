@@ -1,465 +1,106 @@
-# RPLidar 3D Point Cloud - Distributed Scanning System
+# 청미프 — 핸드헬드 LiDAR 3D 스캐너
 
-**Distributed RPLidar scanning system with Raspberry Pi scanner service and laptop GUI client communicating via MQTT.**
+삼각대 위의 **RPLIDAR A1**을 **28BYJ-48 스테퍼 모터**로 기울여 가며(0°→90°) 찍고,
+여러 위치에서 찍은 결과를 **ICP**로 이어 붙여 실내 공간을 3D로 만드는 프로젝트.
 
-## System Architecture
+- 라즈베리파이 5: 측정만 (라이다 + 모터) → CSV 저장
+- 노트북: 보기(2D/3D) + 합치기 (Open3D)
 
-**Key Features:**
-- ✅ **Distributed Architecture**: RPLidar on RPi, visualization on laptop
-- ✅ **MQTT Communication**: Reliable QoS 1 message delivery
-- ✅ **Network Scanning**: No USB connection to laptop needed
-- ✅ **Chunked Transfer**: Large files sent in 256KB chunks
-- ✅ **Auto-reassembly**: Files automatically saved to `data/` folder
-- ✅ **GUI Integration**: Seamless Open3D visualization
+> 이 저장소는 [ziqiangg/RPLidar-3D-PointCloud](https://github.com/ziqiangg/RPLidar-3D-PointCloud)를 포크해서
+> 우리 장비에 맞게 새로 정리한 버전이에요. "모터로 한 각도씩 돌리며 한 장씩 찍어 3D로 쌓는" 구조와
+> 여러 바퀴의 중앙값으로 한 장을 만드는 방법은 원본의 `robust_3d_scan_module.py`를 참고했어요.
+> 원본의 서보+Pico, MQTT 통신, 웹캠 파노라마, AI 분류(RandLA-Net)는 뺐어요.
 
----
+## 폴더 구성
 
-## Requirements
+```
+config.yaml            설정 (핀 번호, 기울기 범위, 장착 치수) ← 여기만 고치면 됨
+rpi/scan_station.py    [파이] 한 위치에서 3D 스캔 → data/posNN.csv
+rpi/test_stepper.py    [파이] 모터만 따로 시험
+rpi/stepper.py         [파이] 28BYJ-48 제어
+laptop/view2d.py       [노트북] 2D 평면도로 빠른 확인 (ultra_simple 출력도 가능)
+laptop/view3d.py       [노트북] 3D 보기
+laptop/merge_icp.py    [노트북] 여러 위치 합치기 → merged.ply
+chungmi/               공용 코드 (3D 변환, CSV 읽기/쓰기)
+docs/CSV_FORMAT.md     팀 공용 CSV 형식
+```
 
-### Software
-- **Python 3.12** (both laptop and RPi)
-- **Mosquitto MQTT Broker** (laptop only)
-- **MQTT Explorer** (optional, for debugging)
+## 배선
 
-### Network
-- Both devices on same network (WiFi/LAN)
-- Laptop must have static IP or known hostname
-- Port 1883 (MQTT) open on laptop firewall
+| ULN2003 보드 | 라즈베리파이 5 |
+|---|---|
+| IN1 | GPIO17 (핀 11) |
+| IN2 | GPIO18 (핀 12) |
+| IN3 | GPIO27 (핀 13) |
+| IN4 | GPIO22 (핀 15) |
+| − (GND) | GND (핀 6) — **모터 전원 GND와도 같이 연결** |
+| + (5V) | 외부 5V 권장 (18650 → 5V 승압 모듈) |
 
-### Hardware Wiring (Robust 3D + Panorama)
+라이다는 USB로 파이에 연결 (`/dev/ttyUSB0`). 아두이노·Pico는 필요 없음.
 
-- **RPLIDAR A1 + CP210x to RP5**:
-  - RPLIDAR core TX -> CP210x RX
-  - RPLIDAR core RX -> CP210x TX
-  - CP210x GND -> RP5 GND
-  - CP210x USB -> RP5 USB (serial data path)
-- **Servo to Cytron Robo Pico**:
-  - Servo Vcc (Red) -> Pico 5V
-  - Servo GND (Brown/Black) -> Pico GND
-  - Servo PWM (Orange/Yellow) -> Pico GPIO 15
-- **Pico to RP5**:
-  - Pico Micro-USB -> RP5 USB (serial command path)
-- **Webcams to RP5**:
-  - Two Logitech C270 webcams connected by USB (update to your specifications)
-  - Primary camera path: `/dev/v4l/by-id/usb-046d_081b_DDCCCA90-video-index0`
-  - Secondary camera path: `/dev/v4l/by-id/usb-046d_081b_13D1CA90-video-index0`
-- **Power**:
-  - Use separate stable power for RP5 and servo rail (recommended)
+## 라즈베리파이 — 처음 한 번
 
-![Physical scan setup](readmefigures/setup.png)
-
-### Robo Pico Firmware Flashing (Required)
-
-Before running robust_3d or panorama scans, flash the servo-controller firmware to the Robo Pico.
-
-1. Connect the Robo Pico to your computer via USB.
-2. Open Thonny.
-3. In Thonny, set interpreter to MicroPython (Raspberry Pi Pico).
-4. Open [FLASH/main.py](FLASH/main.py) from this repository.
-5. Save it to the Pico as [main.py](FLASH/main.py) on the device root.
-6. Reboot the Pico (or power-cycle USB) and reconnect it to RP5.
-
-Note: If the Pico is not running this firmware, RP5 servo commands (ANGLE/POLICY) will fail.
-
-### 3D Scan Flow (Concise)
-
-1. Laptop publishes `scan_type: "robust_3d"` to `rplidar/commands/scan`.
-2. RP5 scanner service runs `robust_3d_scan_module.py`.
-3. RP5 drives servo angles via Pico serial (`ANGLE:<deg>`), captures LiDAR slices, and stitches a 3D cloud.
-4. RP5 applies voxel downsampling and optional SOR filtering.
-5. RP5 publishes `robust_scan_full.ply` and `robust_scan_full.csv` over chunked MQTT.
-6. If enabled, RP5 runs RandLA-Net inference and publishes segmentation outputs.
-
-Example robust_3d output (labeled point cloud):
-
-![Example labeled point cloud](readmefigures/pointcloud.gif)
-
----
-
-## Quick Start
-
-**For complete setup instructions, see [README_SETUP.md](README_SETUP.md)**
-
-### Laptop Setup (5 minutes)
-1. Install Mosquitto MQTT broker
-2. Configure firewall (port 1883)
-3. Install Python dependencies
-4. Edit `config_laptop.yaml`
-
-### Raspberry Pi Setup (10 minutes)
-1. Clone repository
-2. Install Python dependencies (minimal, no GUI)
-3. Edit `config_rpi.yaml` with laptop IP
-4. Run scanner service
-
-### First Scan Test
 ```bash
-# On RPi terminal:
-python rpi_scanner_service.py
-
-# On laptop:
-python viewer/app.py
-# Click "Start Scan" button in GUI
+git clone https://github.com/kimdduramy/rplidar-3d-pointcloud.git
+cd rplidar-3d-pointcloud
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install -r requirements_rpi.txt
 ```
 
----
+그다음 모터 확인:
 
-## Project Structure
-```
-RPLidar-3D-PointCloud/
-├── rpi_scanner_service.py      # RP5 entrypoint: dispatches robust_3d/panorama scans
-├── robust_3d_scan_module.py    # Robust 3D slice capture, stitching, filtering, file export
-├── panorama_scan_module.py     # Servo-stepped dual-camera panorama capture with recovery
-├── config_rpi.yaml             # RP5 scan params (scan3d + panorama + segmentation)
-├── laptop_viewer_client.py     # Laptop MQTT client: command + file reassembly
-├── viewer/
-│   ├── app.py                  # GUI
-│   ├── scan_controller.py      # Start/stop/step controls for robust_3d and panorama
-│   └── panorama_stitcher.py    # Laptop-side panorama stitching utilities
-├── mqtt_protocol/              # Topics and message schemas
-├── requirements_rpi.txt        # RP5 runtime dependencies
-├── requirements_laptop.txt     # Laptop runtime dependencies
-└── data/
-  ├── robust_scan_full.ply    # Stitched robust_3d cloud
-  ├── robust_scan_full.csv    # Stitched robust_3d points
-  └── images/panorama_*.jpg   # Panorama capture frames
-```
-
----
-
-## MQTT Communication Protocol
-
-### Topics
-
-| Topic | Publisher | Subscriber | Purpose |
-|-------|-----------|------------|---------|
-| `rplidar/commands/scan` | Laptop | RPi | Scan command requests |
-| `rplidar/status/<scan_id>` | RPi | Laptop | Scan status updates |
-| `rplidar/data/<scan_id>` | RPi | Laptop | Chunked file transfer |
-
-### Message Flow
-
-**1. Scan Request (Laptop -> RP5)**
-```json
-{
-  "scan_id": "scan_20260224_143022",
-  "scan_type": "robust_3d",
-  "port": "/dev/ttyUSB0",
-  "timestamp": 1708783822.5
-}
-```
-
-**2. Status Updates (RP5 -> Laptop)**
-
-During robust_3d and panorama runs, RP5 publishes `started` progress messages and then a final `completed/error/stopped` status.
-
-```json
-{
-  "scan_id": "scan_20260224_143022",
-  "status": "completed",
-  "message": "Scan completed successfully",
-  "timestamp": 1708783835.2,
-  "point_count": 8421,
-  "files": ["robust_scan_full.ply", "robust_scan_full.csv"]
-}
-```
-
-**3. Data Transfer (RP5 -> Laptop)**
-```json
-{
-  "scan_id": "scan_20260224_143022",
-  "filename": "robust_scan_full.ply",
-  "chunk_index": 0,
-  "total_chunks": 3,
-  "data": "<base64_encoded_chunk>",
-  "timestamp": 1708783835.5
-}
-```
-
-**4. Panorama Request (Laptop -> RP5)**
-
-Set `scan_type` to `panorama`; RP5 captures dual-camera images while stepping servo angles.
-
-```json
-{
-  "scan_id": "scan_20260224_144501",
-  "scan_type": "panorama",
-  "port": "auto",
-  "timestamp": 1708784101.2
-}
-```
-
-Panorama files are sent as `panorama_XX.jpg` in chunked data messages.
-
-### QoS & Reliability
-- **QoS 1** (At least once delivery) for all messages
-- **Chunked transfer**: 256KB chunks with base64 encoding
-- **Auto-reassembly**: Files reconstructed on laptop
-- **Error handling**: Status messages report failures
-
----
-
-## Configuration Files
-
-### `config_rpi.yaml` (Raspberry Pi)
-
-User-configured fields in this file:
-- `mqtt.broker_host`
-- `panorama.camera_index`
-- `panorama.camera_secondary_index`
-- `segmentation.enabled` and segmentation paths (if used)
-
-```yaml
-mqtt:
-  broker_host: "<set_to_laptop_broker_host>"  # user configured
-  broker_port: 1883
-  qos: 1
-
-device:
-  role: "scanner"
-  client_id: "rplidar_scanner_rpi"
-  default_port: "/dev/ttyUSB0"
-
-data:
-  output_dir: "./data"
-  formats: ["csv", "ply"]
-
-servo:
-  serial_port: "auto"
-  baudrate: 115200
-  timeout: 8.0
-  settle_time: 0.5
-
-scan3d:
-  sweep_start: 0
-  sweep_end: 180
-  num_steps: 91
-  voxel_size_m: 0.01
-  sor_neighbors: 12
-  sor_std_ratio: 1.0
-  sor_radius_m: 0.08
-
-panorama:
-  inherit_scan3d_sweep: true
-  start_deg: 0
-  end_deg: 160
-  step_deg: 20
-  camera_index: "<set_primary_camera_source>"      # user configured
-  camera_secondary_index: "<set_secondary_camera_source>"  # user configured
-  image_format: jpg
-  image_width: 1280
-  image_height: 720
-
-segmentation:
-  enabled: true
-  checkpoint: "<set_if_custom_checkpoint_path>"  # user configured when customized
-  output_dir: "<set_if_custom_output_dir>"       # user configured when customized
-
-logging:
-  level: "INFO"
-```
-
-### `config_laptop.yaml` (Laptop)
-
-User-configured fields in this file:
-- `mqtt.broker_host` (if broker is not local)
-- `data.receive_dir` (optional)
-
-```yaml
-mqtt:
-  broker_host: "<set_to_broker_host>"  # user configured
-  broker_port: 1883
-  qos: 1
-
-device:
-  role: "client"
-  client_id: "rplidar_viewer_laptop"
-
-data:
-  receive_dir: "./data"
-  auto_load: true
-
-logging:
-  level: "INFO"
-
-viewer:
-  window_width: 1280
-  window_height: 720
-  point_size: 2.0
-```
-
----
-
-## Usage
-
-### Start Scanner Service (Raspberry Pi)
 ```bash
-cd ~/rplidar-scanner
-source venv/bin/activate
-python rpi_scanner_service.py
+python rpi/test_stepper.py
 ```
+- 30° 위로 기울어지면 OK. 반대로 가면 `config.yaml`의 `invert: true`
+- 각도기로 재서 30°가 아니면 `steps_per_rev` 또는 `gear_ratio` 조정
 
-**Expected Output:**
-```
-======================================================================
-RPLidar Scanner Service (Raspberry Pi)
-======================================================================
+## 측정할 때마다
 
-INFO - RPi Scanner Service initialized
-INFO - Connecting to MQTT broker at `your laptop ip`:1883
-INFO - Connected to MQTT broker successfully
-INFO - Ready to receive scan commands
-Scanner service running - press Ctrl+C to exit
-```
-
-### Launch GUI Viewer (Laptop)
-```powershell
-python viewer/app.py
-```
-
-### Run 3D Scan (with RandLA-Net Inference)
-
-1. Go to **"Scan Control"** tab.
-2. Select **"robust_3d"** scan type.
-3. Confirm LiDAR port (`auto` recommended).
-4. Click **"Start Scan"**.
-5. Wait for completion and file transfer (`robust_scan_full.ply`, `robust_scan_full.csv`).
-6. Go to **"Visualization"** and open the transferred `.ply` file.
-
-### Run Panorama Scan
-
-1. In `config_rpi.yaml`, set both `panorama.camera_index` and `panorama.camera_secondary_index` to explicit sources.
-2. In GUI **"Scan Control"**, select **"panorama"**.
-3. Click **"Start Scan"**.
-4. Wait for transfer of `data/images/panorama_*.jpg` files.
-5. Optionally stitch images on laptop using `viewer/panorama_stitcher.py`.
-
-Example stitched panorama output:
-
-![Example stitched panorama](readmefigures/panorama_stitched%20(2).jpg)
-
----
-
-## Troubleshooting
-
-### Issue: "MQTT client not initialized"
-**Cause**: Mosquitto broker not running on laptop  
-**Fix**:
-```powershell
-net start mosquitto
-# or
-sc query mosquitto  # Check status
-```
-
-### Issue: RPi can't connect to broker
-**Cause**: Firewall blocking port 1883 or wrong IP in `config_rpi.yaml`  
-**Fix**:
-```powershell
-# On laptop, check firewall
-Get-NetFirewallRule -DisplayName "Mosquitto MQTT"
-
-# Add rule if missing
-New-NetFirewallRule -DisplayName "Mosquitto MQTT" `
-    -Direction Inbound -Protocol TCP -LocalPort 1883 -Action Allow
-```
-
-**Test connectivity from RPi**:
+PowerShell에서 파이 접속:
 ```bash
-ping "your laptop ip"
-telnet "your laptop ip" 1883
+ssh bsraspberryy@192.168.137.210
+cd rplidar-3d-pointcloud
+source .venv/bin/activate
 ```
 
-### Issue: No data received after scan
-**Check MQTT messages**: Use MQTT Explorer (GUI) or mosquitto_sub (CLI):
-```powershell
-# Option 1: MQTT Explorer (GUI)
-# Launch from Start Menu, connect to localhost:1883
-# Subscribe to: rplidar/#
+1. 장치를 **수평(0°)**에 맞춰두기 (리밋 스위치가 없어서 켤 때 위치가 기준)
+2. 위치 1에서:
+   ```bash
+   python rpi/scan_station.py --position 1
+   ```
+   46장 찍고 자동으로 0°로 돌아옴 → `data/pos01.csv`
+3. 장치를 옮기고 (줄자로 이동 거리 재두기) `--position 2`, `3` ...
+4. 기울기 0°에서 한 장만 빠르게 찍어보기: `python rpi/scan_station.py --position 99 --sweep 0 0 1`
 
-# Option 2: CLI
-cd "C:\Program Files\mosquitto"
-.\mosquitto_sub.exe -h localhost -t "rplidar/#" -v
-```
+## 노트북
 
-**Check RPi logs**:
+처음 한 번: 이 저장소를 받고 `pip install -r requirements_laptop.txt`
+
 ```bash
-tail -f ~/rplidar-scanner/rpi_scanner.log
+# 파이에서 파일 가져오기 (PowerShell, 저장소 폴더에서)
+mkdir data
+scp bsraspberryy@192.168.137.210:~/rplidar-3d-pointcloud/data/*.csv data/
+
+python laptop/view2d.py data/pos01.csv            # 2D 확인
+python laptop/view3d.py data/pos01.csv            # 3D 보기
+python laptop/merge_icp.py data/pos01.csv data/pos02.csv --init init_pose.yaml
+python laptop/view3d.py merged.ply
 ```
 
-### Issue: RPLidar not detected on RPi
-```bash
-# Check if device is connected
-lsusb | grep CP210
+`init_pose.yaml`(대략 이동량)은 [docs/init_pose_example.yaml](docs/init_pose_example.yaml) 참고. 없어도 되지만 있으면 잘 붙어요.
 
-# Check serial ports
-ls -l /dev/ttyUSB*
+## 실제로 재서 넣어야 하는 값 (`config.yaml`의 `geometry`)
 
-# Add user to dialout group (if permission denied)
-sudo usermod -a -G dialout raspberrypi
-# Log out and log back in
-```
+- `lidar_height_mm`: 틸트 회전축 ↔ 라이다 회전 중심 거리
+- `axis_yaw_deg`: 라이다 0° 방향(본체 삼각형 표시)과 틸트축 사이 각도. 0°를 틸트축 방향으로 맞춰 달면 0
+- `tripod_height_mm`: 바닥 ↔ 틸트축 높이 (넣으면 바닥이 z=0)
 
----
+## 알아둘 점
 
-## Documentation
-
-- **[README_SETUP.md](README_SETUP.md)** - Complete setup guide for laptop and Raspberry Pi
-- **[DRIVER_INSTALL.md](DRIVER_INSTALL.md)** - CP210x USB driver installation (Windows)
-
----
-
-## Dependencies
-
-### Laptop (Full)
-```
-paho-mqtt                 # MQTT communication
-open3d==0.19.0            # 3D visualization and processing
-numpy
-opencv-python
-pyyaml                    # Configuration parsing
-```
-
-### Raspberry Pi (Minimal)
-```
-rplidar-roboticia         # LiDAR communication
-pyserial                  # Serial port detection
-paho-mqtt                 # MQTT communication
-pyyaml                    # Configuration parsing
-numpy<2
-scipy
-opencv-python-headless    # Panorama capture runtime
-gpiozero
-lgpio
---extra-index-url https://download.pytorch.org/whl/cpu/
-torch>=2.2,<2.3           # Optional RandLA-Net inference runtime
-```
-
----
-
-## Design Decisions
-
-### Why MQTT?
-- **Decoupling**: Scanner and viewer run independently
-- **Reliability**: QoS 1 ensures message delivery
-- **Scalability**: Easy to add multiple clients/scanners
-- **Debugging**: MQTT Explorer provides visual monitoring
-
-### Why Chunked Transfer?
-- MQTT has message size limits (~256MB depending on broker)
-- 256KB chunks ensure reliable delivery over WiFi
-- Base64 encoding for binary-safe transmission
-- Progressive reassembly reduces memory usage
-
-
----
-
-## References
-
-1. Hu, Q., Yang, B., Xie, L., Rosa, S., Guo, Y., Wang, Z., Trigoni, N., and Markham, A. (2020). RandLA-Net: Efficient semantic segmentation of large-scale point clouds. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 11105-11114. https://doi.org/10.1109/CVPR42600.2020.01112
-2. Lyu, W., Ke, W., Sheng, H., Ma, X., and Zhang, H. (2024). Dynamic downsampling algorithm for 3D point cloud map based on voxel filtering. Applied Sciences, 14(8), 3160. https://doi.org/10.3390/app14083160
-
----
-
-## License
-
-MIT License
+- **0°→90°만 돌리면 공간의 절반만 찍혀요.** 스캔 평면이 축을 중심으로 90° 도는 동안 "위-왼쪽"과 "아래-오른쪽" 쪽만 지나가거든요.
+  모든 방향을 찍으려면 `end_deg: 180`(장치가 허락하면)으로 하거나, 같은 자리에서 장치를 180° 돌려 한 번 더 찍으면 돼요.
+- 측정 중 사람이 지나가면 그대로 점으로 찍혀요.
+- 이 코드는 가짜 라이다·가짜 GPIO로 만든 가상 방(8m×6.5m)에서 두 위치를 찍고 합치는 것까지 시험했어요
+  (ICP 결과: 실제 이동 2.00m/30° → 계산 2.00m/29.97°). **실제 장비에서는 아직 안 돌려봤어요.**
