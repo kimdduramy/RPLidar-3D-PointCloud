@@ -66,6 +66,18 @@ def load_phone_tilt(path, col, offset, zero):
     return data[:, 0] + offset, np.abs(data[:, 1] - zero)
 
 
+def floor_distance(scans, down, min_r, half=40):
+    """숙인 쪽 빔이 닿은 평면(바닥)까지의 수직 거리 (스캔 평면 안에서).
+    바닥은 스캔 평면에서 직선으로 보이니까, ±half° 안의 점들로 r·cos(각도)의 중앙값을 씀 (정면 한 방향만 보는 것보다 안정적)"""
+    vals = []
+    for _, th, d in scans:
+        a = ((th - down + 180) % 360) - 180
+        m = (np.abs(a) < half) & (d / 1000.0 >= min_r)
+        if m.sum() >= 10:
+            vals.append(np.median(d[m] / 1000.0 * np.cos(np.radians(a[m]))))
+    return float(np.median(vals)) if vals else np.nan
+
+
 # ---------------------------------------------------------------- 3D 만들기
 def build_cloud(scans, poses, a, tilt_of):
     tp, px, py = poses[:, 1], poses[:, 2], poses[:, 3]
@@ -170,7 +182,7 @@ def main():
     map_xy = np.loadtxt(map_path, delimiter=",", skiprows=1, ndmin=2) if os.path.exists(map_path) else None
 
     # 기울기
-    r_down = median_range(scans, a.down, a.min_range)
+    r_down = floor_distance(scans, a.down, a.min_range)
     r_up = median_range(scans, a.down + 180, a.min_range)
     if a.phone:
         pt, pv = load_phone_tilt(a.phone, a.phone_col, a.phone_offset, a.phone_zero)
@@ -180,7 +192,7 @@ def main():
     else:
         if a.tilt == "auto":
             tilt_mid = float(np.degrees(np.arcsin(np.clip(a.height / r_down, 0.05, 1.0))))
-            print(f"기울기 계산: 숙인 쪽 빔 거리 {r_down:.2f}m, 높이 {a.height}m → {tilt_mid:.0f}°")
+            print(f"기울기 계산: 숙인 쪽 평면(바닥)까지 거리 {r_down:.2f}m, 높이 {a.height}m → {tilt_mid:.0f}°")
         else:
             tilt_mid = float(a.tilt)
         tilt_of = lambda t: tilt_mid  # noqa: E731
