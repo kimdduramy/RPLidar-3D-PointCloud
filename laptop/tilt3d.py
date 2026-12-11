@@ -163,6 +163,8 @@ def main():
     ap.add_argument("--map", help="바닥에 깔 2D 지도 (기본: --poses 옆의 *_map.csv)")
     ap.add_argument("--height", type=float, default=2.0, help="바닥에서 라이다까지 높이(m)")
     ap.add_argument("--tilt", default="auto", help="숙인 각도(°). auto = 앞쪽 빔이 바닥에 닿았다고 보고 계산")
+    ap.add_argument("--ceiling", type=float,
+                    help="천장 높이(m)를 알면: 바닥·천장 거리로 높이와 기울기를 둘 다 계산 (--height, --tilt 무시)")
     ap.add_argument("--down", type=float, default=0.0, help="아래로 숙인 쪽의 라이다 각도(°), 기본 0")
     ap.add_argument("--align", choices=["stretch", "time"], default="stretch",
                     help="stretch = 다른 녹화의 경로를 시간 비율로 빌려옴, time = 같은 순간 기록")
@@ -184,6 +186,13 @@ def main():
     # 기울기
     r_down = floor_distance(scans, a.down, a.min_range)
     r_up = median_range(scans, a.down + 180, a.min_range)
+    if a.ceiling and not a.phone:
+        # 숙인 쪽 빔은 바닥, 반대쪽 빔은 천장에 닿음: (바닥 거리 + 천장 거리) × sin(기울기) = 천장 높이
+        r_up_line = floor_distance(scans, a.down + 180, a.min_range)
+        sphi = np.clip(a.ceiling / (r_down + r_up_line), 0.05, 1.0)
+        a.tilt = str(float(np.degrees(np.arcsin(sphi))))
+        a.height = round(float(r_down * sphi), 2)
+        print(f"천장 {a.ceiling}m 기준: 바닥 {r_down:.2f}m + 천장 {r_up_line:.2f}m → 기울기 {float(a.tilt):.0f}°, 높이 {a.height}m")
     if a.phone:
         pt, pv = load_phone_tilt(a.phone, a.phone_col, a.phone_offset, a.phone_zero)
         tilt_of = lambda t: float(np.interp(t, pt, pv))  # noqa: E731

@@ -102,6 +102,9 @@ python laptop/tilt3d.py data/walk11.csv --poses data/walk10_traj.csv --height 2.
 - `--height`: 바닥에서 라이다까지 높이(m), `--tilt`: 숙인 각도(°). 기울기를 모르면 `--tilt`를 빼면 자동 계산
 - 결과 `data/walk11_3d.html`을 브라우저로 열면 돌려 볼 수 있어요. 팀원과 보려면 `docs/3d/`에 넣고 올리면
   `https://raw.githack.com/kimdduramy/rplidar-3d-pointcloud/main/docs/3d/파일이름.html`로 열려요.
+- 천장 높이를 알면 `--ceiling 3.0`처럼 넣어요 → 높이·기울기를 데이터로 함께 계산해서 제일 정확해요.
+- 3D가 거꾸로 보이면 숙인 쪽이 라이다 0° 표시의 반대편인 거예요 → `--down 180`을 더해요.
+- 기울기(`--tilt`)는 **수평 기준** 각도예요. 수직(바닥)에서 25°면 `--tilt 65`.
 - 핸드폰 기울기 센서를 같이 붙여 찍었다면 `--phone 핸드폰.csv`를 더하면 바퀴마다 기울기를 그 값으로 써요 (실험용).
 
 ## 6. 결과 확인과 문제 해결
