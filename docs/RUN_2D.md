@@ -89,7 +89,22 @@ python laptop/slam2d.py data/walk01.csv
 - 가슴 앞에 들고 녹화했다면 몸에 가린 각도를 빼고 다시 만들어 보세요:
   `python laptop/slam2d.py data/walk01.csv --blind 150 210`
 
-## 5. 결과 확인과 문제 해결
+## 5. 3D 만들기 (기울인 녹화가 있을 때)
+
+같은 코스를 ① 수평으로 한 번(→ 2D 지도·경로), ② 라이다를 앞쪽 아래로 숙여서 한 번 녹화해요.
+몸 방향은 돌리지 말고, 두 번 다 비슷한 속도로 걸어요.
+
+```powershell
+python laptop/slam2d.py data/walk10.csv
+python laptop/tilt3d.py data/walk11.csv --poses data/walk10_traj.csv --height 2.0 --tilt 34
+```
+
+- `--height`: 바닥에서 라이다까지 높이(m), `--tilt`: 숙인 각도(°). 기울기를 모르면 `--tilt`를 빼면 자동 계산
+- 결과 `data/walk11_3d.html`을 브라우저로 열면 돌려 볼 수 있어요. 팀원과 보려면 `docs/3d/`에 넣고 올리면
+  `https://raw.githack.com/kimdduramy/rplidar-3d-pointcloud/main/docs/3d/파일이름.html`로 열려요.
+- 핸드폰 기울기 센서를 같이 붙여 찍었다면 `--phone 핸드폰.csv`를 더하면 바퀴마다 기울기를 그 값으로 써요 (실험용).
+
+## 6. 결과 확인과 문제 해결
 
 교실 벽이 사각형으로 나오고, 그림 제목의 "start-end gap"이 0.2m 안쪽이면 성공이에요.
 

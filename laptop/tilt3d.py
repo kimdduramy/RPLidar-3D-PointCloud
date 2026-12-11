@@ -1,151 +1,220 @@
 """
-기울인 라이다 녹화 → 3D 포인트클라우드 (노트북)
+2D 지도(경로) + 높이 + 기울기 → 3D 포인트클라우드와 돌려 보는 3D 뷰어 (노트북)
 
-  python laptop/tilt3d.py data/walk11.csv --poses data/walk10_traj.csv
-  python laptop/tilt3d.py data/walk11.csv --poses data/walk10_traj.csv --tilt 50 --height 1.3 --show
+  # 기본: 기울인 녹화 + 같은 코스를 수평으로 걸은 녹화의 경로
+  python laptop/tilt3d.py data/walk11.csv --poses data/walk10_traj.csv --height 2.0 --tilt 34
+
+  # 기울기를 모르면: 높이만 주면 "앞쪽 빔이 닿은 곳 = 바닥"으로 기울기를 계산
+  python laptop/tilt3d.py data/walk11.csv --poses data/walk10_traj.csv --height 2.0
+
+  # 나중에 핸드폰을 같이 붙여서 찍었다면: 바퀴마다 기울기를 핸드폰 값으로 (실험용)
+  python laptop/tilt3d.py data/walk12.csv --poses data/walk12h_traj.csv --height 2.0 --phone data/phone12.csv
+
+결과 (기울인 녹화 이름 기준)
+  walk11_3d.html  브라우저에서 손가락/마우스로 돌려 보는 3D (파일 하나, 그대로 보내거나 저장소 docs/3d/에 올리면 됨)
+  walk11_3d.ply   3D 점 파일 (Open3D, MeshLab, CloudCompare 등에서 열림)
+  walk11_3d.png   위·옆에서 본 그림
 
 원리
   기울인 라이다 한 바퀴 = 공간을 비스듬히 자른 단면 한 장.
-  "그 순간 내가 어디 있었는지(위치)"를 알면 단면을 그 자리에 세워서 쌓을 수 있고, 쌓으면 3D가 됨.
-  기울인 데이터만으로는 위치를 못 구하니까(시행착오 기록 walk11 참고), 위치는 다른 곳에서 받아옴:
-    - 지금: 같은 코스를 수평으로 걸은 녹화(walk10)의 경로를 시간 비율로 맞춰서 빌려 씀 (같은 속도로 걸었다고 가정)
-    - 나중: 수평 라이다를 하나 더 달아서 같은 순간의 위치를 바로 받기
+  그 순간의 위치(2D 지도의 경로)와 높이·기울기를 알면 단면을 제자리에 세울 수 있고, 쌓으면 3D가 됨.
 
-가정 (틀리면 3D가 비뚤어짐)
-  - 기울기는 녹화 내내 같음 (--tilt, 'auto'면 바닥까지 거리로 추정)
-  - 바닥에서 라이다까지 높이가 일정함 (--height)
-  - 두 녹화 모두 몸(라이다) 방향을 돌리지 않고, 같은 코스를 같은 속도로 걸음
+위치 맞추기 (--align)
+  stretch : 위치를 "다른" 녹화에서 빌려올 때. 두 녹화가 같은 코스를 같은 속도로 걸었다고 보고 전체 시간을 비율로 맞춤
+  time    : 위치가 "같은 순간" 기록일 때 (나중에 수평 라이다를 하나 더 달았을 때). 녹화 시각 그대로 맞춤
 
-결과: walk11_3d.ply (3D 점), walk11_3d.png (위·옆에서 본 그림)
+좌표 약속
+  --down : 아래로 숙인 쪽의 라이다 각도. 0 = 라이다 0° 방향(본체 삼각형 표시)을 숙임
+  지도 +x = 수평 녹화를 시작할 때 라이다 0° 방향
 """
 import argparse
+import base64
 import os
 import sys
 
-import matplotlib.pyplot as plt
+import matplotlib
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from slam2d import load_walk  # noqa: E402
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 
-def find_down_direction(scans, min_r):
-    """기울여서 아래(바닥)를 향한 라이다 각도 = 거리가 가장 짧게 나오는 방향 (10° 구간 중앙값 기준)"""
+
+# ---------------------------------------------------------------- 기울기 정하기
+def median_range(scans, center, min_r):
     th = np.concatenate([s[1] for s in scans]) % 360
     d = np.concatenate([s[2] for s in scans]) / 1000.0
-    ok = d >= min_r
-    bins = (th[ok] // 10).astype(int)
-    med = np.full(36, np.inf)
-    for b in range(36):
-        if (bins == b).sum() > 50:
-            med[b] = np.median(d[ok][bins == b])
-    b = int(np.argmin(med))
-    return b * 10 + 5.0, float(med[b])
+    m = (np.abs(((th - center + 180) % 360) - 180) < 5) & (d >= min_r)
+    return float(np.median(d[m])) if m.any() else np.nan
 
 
-def main():
-    ap = argparse.ArgumentParser(description="기울인 라이다 녹화를 3D로 쌓기")
-    ap.add_argument("file", help="기울여서 녹화한 walk CSV")
-    ap.add_argument("--poses", required=True, help="위치를 빌려올 경로 파일 (slam2d.py가 만든 *_traj.csv)")
-    ap.add_argument("--tilt", default="auto", help="기울기(°). auto = 아래 방향 바닥까지 거리와 --height로 계산")
-    ap.add_argument("--height", default="2.0",
-                    help="바닥에서 라이다까지 높이(m). auto = 바닥이 높이 0에 오도록 기울기로 계산")
-    ap.add_argument("--down", default="0",
-                    help="아래로 숙인 쪽의 라이다 각도(°). 0 = 라이다 0° 방향(삼각형 표시)을 숙임. auto = 가장 가까운 방향")
-    ap.add_argument("--min-range", type=float, default=0.3)
-    ap.add_argument("--max-range", type=float, default=8.0)
-    ap.add_argument("--voxel", type=float, default=0.04, help="3D 점 간격(m)")
-    ap.add_argument("--show", action="store_true", help="Open3D 3D 창 띄우기")
-    a = ap.parse_args()
-
-    scans = load_walk(a.file)
-    traj = np.loadtxt(a.poses, delimiter=",", skiprows=1, ndmin=2)
-    tp, px, py, pyaw = traj[:, 1], traj[:, 2], traj[:, 3], np.radians(traj[:, 4])
-
-    # 아래 방향, 기울기
-    if a.down == "auto":
-        down, r_down = find_down_direction(scans, a.min_range)
+def load_phone_tilt(path, col, offset, zero):
+    """phyphox 등에서 내보낸 CSV → (시간, 기울기°). 첫 열 = 시간(초), col = 기울기 열 이름 일부"""
+    import csv
+    with open(path, encoding="utf-8-sig") as f:
+        rows = list(csv.reader(f))
+    head = [h.strip() for h in rows[0]]
+    if col:
+        j = next((i for i, h in enumerate(head) if col.lower() in h.lower()), None)
     else:
-        down = float(a.down)
-        r_down = None
-    def median_range(center):
-        th = np.concatenate([s[1] for s in scans]) % 360
-        d = np.concatenate([s[2] for s in scans]) / 1000.0
-        m = (np.abs(((th - center + 180) % 360) - 180) < 5) & (d >= a.min_range)
-        return float(np.median(d[m])) if m.any() else np.nan
+        j = next((i for i, h in enumerate(head) if any(k in h.lower() for k in ("tilt", "incl", "pitch", "기울"))), None)
+    if j is None:
+        sys.exit(f"핸드폰 파일에서 기울기 열을 못 찾음. 열 목록: {head} → --phone-col 로 지정하세요")
+    data = np.array([[float(r[0]), float(r[j])] for r in rows[1:] if len(r) > j and r[0] and r[j]])
+    print(f"핸드폰 기울기: '{head[j]}' 열, {len(data)}개 값, {data[:, 1].min():.0f}~{data[:, 1].max():.0f}°")
+    return data[:, 0] + offset, np.abs(data[:, 1] - zero)
 
-    if r_down is None:
-        r_down = median_range(down)
-    # 바닥까지 비스듬한 거리 r_down = 높이 / sin(기울기)  → 둘 중 하나를 알면 나머지가 정해짐
-    if a.tilt == "auto":
-        height = float(a.height)
-        tilt = float(np.degrees(np.arcsin(np.clip(height / r_down, 0.05, 1.0))))
-    else:
-        tilt = float(a.tilt)
-        height = r_down * np.sin(np.radians(tilt)) if a.height == "auto" else float(a.height)
-    a.height = round(float(height), 2)
-    print(f"아래를 향한 라이다 각도 {down:.0f}°, 바닥까지 비스듬한 거리 {r_down:.2f}m"
-          f" → 기울기 {tilt:.0f}°, 높이 {a.height}m")
-    r_up = median_range(down + 180)  # 반대쪽(위로 들린 쪽) 빔 → 천장 높이로 확인
-    print(f"확인용: 반대쪽 빔 거리 {r_up:.2f}m → 천장 높이 약 {a.height + r_up * np.sin(np.radians(tilt)):.2f}m"
-          " (실제 천장 높이와 비슷하면 가정이 맞는 것)")
 
-    # 시간 맞추기: 기울인 녹화 전체 시간을 수평 녹화 전체 시간에 비율로 대응
+# ---------------------------------------------------------------- 3D 만들기
+def build_cloud(scans, poses, a, tilt_of):
+    tp, px, py = poses[:, 1], poses[:, 2], poses[:, 3]
+    pyaw = np.unwrap(np.radians(poses[:, 4]))
     t0, t1 = scans[0][0], scans[-1][0]
-    phi = np.radians(tilt)
-    pts = []
+    out = []
     for t, th, d in scans:
-        tq = tp[0] + (t - t0) / max(t1 - t0, 1e-6) * (tp[-1] - tp[0])
-        x0, y0 = np.interp(tq, tp, px), np.interp(tq, tp, py)
-        yaw = np.interp(tq, tp, np.unwrap(pyaw))
+        if a.align == "stretch":
+            tq = tp[0] + (t - t0) / max(t1 - t0, 1e-6) * (tp[-1] - tp[0])
+        else:
+            tq = t
+            if tq < tp[0] or tq > tp[-1]:
+                continue
+        x0, y0, yaw = np.interp(tq, tp, px), np.interp(tq, tp, py), np.interp(tq, tp, pyaw)
+        phi = np.radians(tilt_of(t))
 
         r = d / 1000.0
         k = (r >= a.min_range) & (r <= a.max_range)
-        # 라이다 평면 좌표: 아래 방향 = xl, 그에 수직(반시계) = yl  (A1은 시계방향 각도)
-        ang = -np.radians(th[k] - down)
+        ang = -np.radians(th[k] - a.down)          # 숙인 방향 기준, 반시계 (A1은 시계방향 각도)
         xl, yl = r[k] * np.cos(ang), r[k] * np.sin(ang)
-        # 기울이기: xl 방향이 아래로 tilt만큼 숙여짐
-        X, Y, Z = xl * np.cos(phi), yl, -xl * np.sin(phi)
-        # 아래 방향이 지도에서 향하는 쪽 (지도 +x = 시작 때 라이다 0°, 시계방향 각도라 부호 반대)
-        h = yaw - np.radians(down)
+        X, Y, Z = xl * np.cos(phi), yl, -xl * np.sin(phi)   # 숙인 방향이 아래로 phi만큼
+        h = yaw - np.radians(a.down)
         c, s = np.cos(h), np.sin(h)
-        pts.append(np.column_stack([x0 + c * X - s * Y, y0 + s * X + c * Y, a.height + Z]))
-    P = np.vstack(pts)
-
-    # 점 간격 줄이기
+        out.append(np.column_stack([x0 + c * X - s * Y, y0 + s * X + c * Y, a.height + Z]))
+    P = np.vstack(out)
     _, idx = np.unique(np.floor(P / a.voxel).astype(np.int64), axis=0, return_index=True)
-    P = P[np.sort(idx)]
-    print(f"3D 점 {len(P)}개 | 높이 범위 {np.percentile(P[:, 2], 2):.2f} ~ {np.percentile(P[:, 2], 98):.2f} m")
+    return P[np.sort(idx)]
 
-    base = os.path.splitext(a.file)[0] + "_3d"
-    with open(base + ".ply", "w") as f:
-        f.write(f"ply\nformat ascii 1.0\nelement vertex {len(P)}\nproperty float x\nproperty float y\nproperty float z\nend_header\n")
+
+# ---------------------------------------------------------------- 결과물
+def b64_int16(arr_m):
+    return base64.b64encode(np.round(arr_m * 100).astype(np.int16).tobytes()).decode()
+
+
+def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000):
+    rng = np.random.default_rng(0)
+    if len(P) > max_points:
+        P = P[rng.choice(len(P), max_points, replace=False)]
+        note += f" 화면에는 점 {max_points:,}개만 골라서 보여줘요."
+    top = max(1.0, round(float(np.percentile(P[:, 2], 99)), 1))
+    with open(os.path.join(HERE, "viewer_template.html"), encoding="utf-8") as f:
+        html = f.read()
+    rep = {"{{PTS}}": b64_int16(P), "{{PATH}}": b64_int16(path_xy[::4]),
+           "{{MAP}}": b64_int16(map_xy) if map_xy is not None else "",
+           "{{TOPZ}}": str(top), "{{CUTMAX}}": f"{top + 0.7:.2f}",
+           "{{TITLE}}": title, "{{DESC}}": desc, "{{NOTE}}": note}
+    for k, v in rep.items():
+        html = html.replace(k, v)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(html)
+
+
+def write_ply(path, P):
+    with open(path, "w") as f:
+        f.write(f"ply\nformat ascii 1.0\nelement vertex {len(P)}\n"
+                "property float x\nproperty float y\nproperty float z\nend_header\n")
         np.savetxt(f, P, fmt="%.3f")
 
+
+def write_png(path, P, poses, title):
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    top = float(np.percentile(P[:, 2], 99))
     fig, ax = plt.subplots(1, 2, figsize=(14, 6))
-    sc = ax[0].scatter(P[:, 0], P[:, 1], s=0.5, c=P[:, 2], cmap="turbo", vmin=0, vmax=2.8)
-    ax[0].plot(px, py, "k-", lw=1, label="borrowed path")
+    m = (P[:, 2] > 0.3) & (P[:, 2] < min(1.8, top - 0.3))
+    ax[0].scatter(P[m, 0], P[m, 1], s=0.5, c=P[m, 2], cmap="turbo", vmin=0, vmax=top)
+    ax[0].plot(poses[:, 2], poses[:, 3], "k-", lw=1)
     ax[0].set_aspect("equal")
-    ax[0].set_title("top view (color = height)")
-    ax[0].legend(loc="upper right")
-    ax[1].scatter(P[:, 0], P[:, 2], s=0.5, c=P[:, 2], cmap="turbo", vmin=0, vmax=2.8)
+    ax[0].set_title("top view, height 0.3-1.8 m (walls, desks)")
+    ax[1].scatter(P[:, 0], P[:, 2], s=0.3, c=P[:, 2], cmap="turbo", vmin=0, vmax=top)
     ax[1].set_aspect("equal")
     ax[1].set_title("side view (x vs height)")
-    ax[1].set_ylim(-0.5, 3.5)
     for x in ax:
         x.grid(alpha=0.3)
-    fig.colorbar(sc, ax=ax, label="height (m)", shrink=0.7)
-    fig.suptitle(f"{os.path.basename(a.file)} | tilt {tilt:.0f}°, height {a.height} m | poses from {os.path.basename(a.poses)}")
-    fig.savefig(base + ".png", dpi=130, bbox_inches="tight")
-    print(f"저장: {base}.ply, {base}.png")
+    fig.suptitle(title)
+    fig.savefig(path, dpi=120, bbox_inches="tight")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="2D 지도 + 높이 + 기울기 → 3D")
+    ap.add_argument("file", help="기울여서 녹화한 walk CSV")
+    ap.add_argument("--poses", required=True, help="위치(경로) 파일: slam2d.py가 만든 *_traj.csv")
+    ap.add_argument("--map", help="바닥에 깔 2D 지도 (기본: --poses 옆의 *_map.csv)")
+    ap.add_argument("--height", type=float, default=2.0, help="바닥에서 라이다까지 높이(m)")
+    ap.add_argument("--tilt", default="auto", help="숙인 각도(°). auto = 앞쪽 빔이 바닥에 닿았다고 보고 계산")
+    ap.add_argument("--down", type=float, default=0.0, help="아래로 숙인 쪽의 라이다 각도(°), 기본 0")
+    ap.add_argument("--align", choices=["stretch", "time"], default="stretch",
+                    help="stretch = 다른 녹화의 경로를 시간 비율로 빌려옴, time = 같은 순간 기록")
+    ap.add_argument("--phone", help="(선택) 핸드폰 센서 CSV — 바퀴마다 기울기를 이 값으로 (첫 열 = 시간)")
+    ap.add_argument("--phone-col", help="핸드폰 CSV에서 기울기 열 이름 (일부만 써도 됨)")
+    ap.add_argument("--phone-offset", type=float, default=0.0, help="핸드폰 시간 + 이 값(초) = 녹화 시간")
+    ap.add_argument("--phone-zero", type=float, default=0.0, help="라이다가 수평일 때 핸드폰 기울기 값(°)")
+    ap.add_argument("--min-range", type=float, default=0.3)
+    ap.add_argument("--max-range", type=float, default=8.0)
+    ap.add_argument("--voxel", type=float, default=0.04, help="3D 점 간격(m)")
+    ap.add_argument("--show", action="store_true", help="Open3D 창으로도 띄우기")
+    a = ap.parse_args()
+
+    scans = load_walk(a.file)
+    poses = np.loadtxt(a.poses, delimiter=",", skiprows=1, ndmin=2)
+    map_path = a.map or a.poses.replace("_traj.csv", "_map.csv")
+    map_xy = np.loadtxt(map_path, delimiter=",", skiprows=1, ndmin=2) if os.path.exists(map_path) else None
+
+    # 기울기
+    r_down = median_range(scans, a.down, a.min_range)
+    r_up = median_range(scans, a.down + 180, a.min_range)
+    if a.phone:
+        pt, pv = load_phone_tilt(a.phone, a.phone_col, a.phone_offset, a.phone_zero)
+        tilt_of = lambda t: float(np.interp(t, pt, pv))  # noqa: E731
+        tilt_txt = "핸드폰 기울기"
+        tilt_mid = float(np.median(pv))
+    else:
+        if a.tilt == "auto":
+            tilt_mid = float(np.degrees(np.arcsin(np.clip(a.height / r_down, 0.05, 1.0))))
+            print(f"기울기 계산: 숙인 쪽 빔 거리 {r_down:.2f}m, 높이 {a.height}m → {tilt_mid:.0f}°")
+        else:
+            tilt_mid = float(a.tilt)
+        tilt_of = lambda t: tilt_mid  # noqa: E731
+        tilt_txt = f"기울기 {tilt_mid:.0f}°"
+    print(f"높이 {a.height}m, {tilt_txt}, 숙인 쪽 라이다 각도 {a.down:.0f}°, 위치 맞추기: {a.align}")
+    if np.isfinite(r_up):
+        print(f"확인용: 반대쪽 빔 {r_up:.2f}m → 천장 높이 약 {a.height + r_up * np.sin(np.radians(tilt_mid)):.2f}m"
+              " (실제 천장과 비슷하면 높이·기울기가 맞는 것)")
+    if np.isfinite(r_down) and abs(a.height / np.sin(np.radians(tilt_mid)) - r_down) > 0.5:
+        print(f"  ⚠ 이 높이·기울기라면 숙인 쪽 빔이 바닥까지 {a.height / np.sin(np.radians(tilt_mid)):.1f}m여야 하는데"
+              f" 실제는 {r_down:.1f}m — 값이나 --down 방향을 확인하세요")
+
+    P = build_cloud(scans, poses, a, tilt_of)
+    print(f"3D 점 {len(P):,}개 | 높이 {np.percentile(P[:, 2], 2):.2f} ~ {np.percentile(P[:, 2], 98):.2f} m")
+
+    name = os.path.splitext(os.path.basename(a.file))[0]
+    base = os.path.splitext(a.file)[0] + "_3d"
+    src = os.path.basename(a.poses)
+    write_ply(base + ".ply", P)
+    write_png(base + ".png", P, poses, f"{name} | height {a.height} m, tilt {tilt_mid:.0f}° | poses: {src}")
+    write_viewer(base + ".html", P, poses[:, 2:4], map_xy,
+                 title=f"{name} 3D 스캔",
+                 desc=f"높이 {a.height}m에서 {tilt_txt}로 숙여 찍은 단면을 {src}의 경로에 맞춰 쌓았어요. 색은 높이예요.",
+                 note=("\"위에서 자르기\"를 내리면 천장이 사라지고 안쪽이 보여요. "
+                       + ("위치를 다른 녹화에서 시간 비율로 빌려 와서 벽이 조금 번져 보일 수 있어요."
+                          if a.align == "stretch" else "")))
+    print(f"저장: {base}.html (브라우저로 열기), {base}.ply, {base}.png")
 
     if a.show:
         import open3d as o3d
+        import matplotlib.pyplot as plt
         pcd = o3d.geometry.PointCloud()
         pcd.points = o3d.utility.Vector3dVector(P)
-        z = P[:, 2]
-        t = np.clip(z / 2.8, 0, 1)
-        pcd.colors = o3d.utility.Vector3dVector(plt.get_cmap("turbo")(t)[:, :3])
+        pcd.colors = o3d.utility.Vector3dVector(plt.get_cmap("turbo")(np.clip(P[:, 2] / 2.8, 0, 1))[:, :3])
         o3d.visualization.draw_geometries([pcd, o3d.geometry.TriangleMesh.create_coordinate_frame(0.5)])
 
 
