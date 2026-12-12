@@ -3,7 +3,7 @@
 **RPLIDAR A1** + **라즈베리파이 5**로 실내 공간 지도를 만드는 프로젝트. 두 가지 방식이 있어요.
 
 > **처음 해보는 사람은 → [걸으면서 2D 지도 만들기 — 실행 단계](docs/RUN_2D.md)부터 보세요.**
-> 통합 GUI 설계서(Claude Code용): [docs/GUI_DESIGN.md](docs/GUI_DESIGN.md)
+> 설계서(Claude Code용): 1단계 [통합 GUI](docs/GUI_DESIGN.md) · 2단계 [실시간 확인 + AI 품질 검사](docs/STAGE2_REALTIME_AI.md)
 > 실제 관측 데이터는 [recordings/](recordings/README.md), 문제와 해결 기록은 [시행착오 기록](docs/LOG.md), 첫 3D 결과는 [3D 뷰어 (돌려 보기)](https://raw.githack.com/kimdduramy/rplidar-3d-pointcloud/main/docs/3d/walk11.html)에 있어요.
 
 | 방식 | 하는 일 | 상태 |
