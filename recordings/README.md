@@ -15,6 +15,10 @@ RPLIDAR A1 + 라즈베리파이 5로 학교 교실에서 직접 녹화한 원본
 | `walk18.csv` | 교실 2 | 라이다 180° 쪽을 아래로 숙임 | walk17과 같은 코스 | 2D 불가(기울임) → 3D 재료 |
 
 `results/` 폴더: 수평 녹화로 만든 2D 지도 그림(`*_map.png`), 지도 점(`*_map.csv`), 경로(`*_traj.csv`).
+AI 품질 검사 결과(`*_quality.png`, `*_features.csv`, `quality_summary.csv`)도 여기 있어요.
+
+`labels.csv`: 정답 라벨 (녹화 이름, 시작 초, 끝 초, 문제 종류, 출처). 사람이 지도·기록을 보고 "문제 구간"을 적어요.
+`python laptop/quality.py "recordings/walk*.csv" --out recordings/results`로 다시 만들 수 있어요.
 
 ## 다시 만들어 보기
 

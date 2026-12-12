@@ -29,6 +29,7 @@ laptop/gui.py          [노트북] GUI 본체 (slam2d.py, tilt3d.py를 실행만
 rpi/record_2d.py       [파이] ① 걸으면서 측정값 녹화 → data/walkNN.csv
 laptop/slam2d.py       [노트북] ① 녹화 파일 → 2D 지도 + 경로
 laptop/tilt3d.py       [노트북] 기울인 녹화 + 2D 경로 + 높이·기울기 → 3D (돌려 보는 html 뷰어, ply, png)
+laptop/quality.py      [노트북] AI 품질 검사 (2단계): 바퀴마다 규칙과 AI(IsolationForest)로 이상치를 찾고 비교
 rpi/scan_station.py    [파이] 한 위치에서 3D 스캔 → data/posNN.csv
 rpi/test_stepper.py    [파이] 모터만 따로 시험
 rpi/stepper.py         [파이] 28BYJ-48 제어

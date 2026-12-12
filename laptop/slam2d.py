@@ -156,7 +156,8 @@ def icp(src, m, init, iters=25, thr0=0.6, thr1=0.12):
 
 
 # ---------------------------------------------------------------- SLAM
-def run_slam(scans, a):
+def run_slam(scans, a, info=None):
+    """info에 리스트를 넘기면 바퀴마다 {'retry': 다시 시도했는지}를 추가 (laptop/quality.py가 씀)"""
     poses, scores, times = [], [], []
     map_pts, m = None, None
     last_key = None
@@ -166,6 +167,7 @@ def run_slam(scans, a):
     last_t = None
 
     for i, (t, th, d) in enumerate(scans):
+        retry = False
         if map_pts is None:  # 첫 바퀴 = 지도의 시작
             pts = scan_to_points(th, d, a)
             t_start = t
@@ -193,6 +195,7 @@ def run_slam(scans, a):
             # 잘 안 맞았거나, 사람이 못 낼 속도로 튀었으면 방향을 바꿔 가며 다시 시도
             # (출발점은 항상 "예측 위치" — 직전 위치에서 다시 하면 제자리에 멈춘 답으로 빠지기 쉬움)
             if score < a.min_score or not plausible(pose):
+                retry = True
                 best, best_val = None, -np.inf
                 for dy in np.radians([0, -10, 10, -20, 20, -35, 35]):
                     p2, s2 = (pose, score) if dy == 0 else icp(pts, m, guess + (0, 0, dy))
@@ -218,6 +221,8 @@ def run_slam(scans, a):
         poses.append(pose)
         scores.append(score)
         times.append((i, t))
+        if info is not None:
+            info.append({"retry": retry})
 
         # 충분히 움직였고 잘 맞은 바퀴만 지도에 추가
         # 처음 몇 초(가만히 서 있는 동안)는 잘 맞은 바퀴를 모두 지도에 넣어 촘촘하게 시작

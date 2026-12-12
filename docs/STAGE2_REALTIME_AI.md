@@ -107,6 +107,7 @@
 ## 6. 구현 순서
 
 1. **오프라인 먼저 (노트북):** `laptop/quality.py` — `recordings/`의 녹화로 바퀴별 특징표(`*_features.csv`)를 만든다. 규칙 기준선과 IsolationForest를 비교하는 노트북용 스크립트와 그림을 만든다. 정답 라벨 파일 `recordings/labels.csv` (녹화 이름, 시작 초, 끝 초, 문제 종류) 형식을 정한다.
+   → 2026-12-12 1차: `laptop/quality.py`, `recordings/labels.csv`(LOG에 시각이 적힌 3개만), 결과는 `docs/LOG.md` 참고. 남은 일: 팀이 walk05·walk08 라벨 달기.
 2. `slam2d.py`의 계산을 "한 바퀴 넣으면 위치와 지도가 갱신되는" 클래스(`LiveSLAM`)로 꺼낸다. 기존 명령어 결과는 그대로 유지한다.
 3. 파이에서 `LiveSLAM`이 한 바퀴 안에 끝나는지 잰다 (목표: 바퀴당 100ms 이하). 넘으면 점 수를 줄이거나 2바퀴에 1번만 계산한다.
 4. `rpi/record_live.py`: 녹화 스레드 + 계산 스레드 + 웹 서버. 녹화 결과 파일은 `record_2d.py`와 같은 형식이어야 한다.
