@@ -156,7 +156,8 @@ def write_png(path, P, poses, title):
     fig.savefig(path, dpi=120, bbox_inches="tight")
 
 
-def main():
+def build_parser():
+    """명령어 옵션 목록. GUI(laptop/gui.py)도 이 함수로 입력칸을 만든다."""
     ap = argparse.ArgumentParser(description="2D 지도 + 높이 + 기울기 → 3D")
     ap.add_argument("file", help="기울여서 녹화한 walk CSV")
     ap.add_argument("--poses", required=True, help="위치(경로) 파일: slam2d.py가 만든 *_traj.csv")
@@ -176,7 +177,11 @@ def main():
     ap.add_argument("--max-range", type=float, default=8.0)
     ap.add_argument("--voxel", type=float, default=0.04, help="3D 점 간격(m)")
     ap.add_argument("--show", action="store_true", help="Open3D 창으로도 띄우기")
-    a = ap.parse_args()
+    return ap
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
 
     scans = load_walk(a.file)
     poses = np.loadtxt(a.poses, delimiter=",", skiprows=1, ndmin=2)

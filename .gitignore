@@ -4,3 +4,4 @@ merged_transforms.yaml
 __pycache__/
 *.pyc
 .venv/
+gui_settings.json

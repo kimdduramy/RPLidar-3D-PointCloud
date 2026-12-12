@@ -266,7 +266,8 @@ def clean_map(scans, poses, times, a, cell=0.05):
 
 
 # ---------------------------------------------------------------- 결과
-def main():
+def build_parser():
+    """명령어 옵션 목록. GUI(laptop/gui.py)도 이 함수로 입력칸을 만든다."""
     ap = argparse.ArgumentParser(description="걸으면서 녹화한 측정값으로 2D 지도 만들기")
     ap.add_argument("file")
     ap.add_argument("--start", type=float, help="이 시각(초) 이전 측정은 버림 — 녹화 초반을 빼고 싶을 때")
@@ -290,7 +291,11 @@ def main():
     ap.add_argument("--no-clean", dest="clean", action="store_false",
                     help="잔상 지우기(지도 청소) 안 함")
     ap.add_argument("--no-show", action="store_true", help="그림 창 띄우지 않기")
-    a = ap.parse_args()
+    return ap
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
 
     scans = load_walk(a.file)
     if a.start is not None or a.end is not None:  # 원하는 시간 구간만 사용
