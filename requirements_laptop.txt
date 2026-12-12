@@ -3,4 +3,5 @@ numpy
 scipy        # 2D 지도(slam2d.py)
 matplotlib
 pyyaml
+scikit-learn # AI 품질 검사(quality.py). 설치가 안 되면 규칙으로만 검사
 open3d       # 3D 보기/합치기 (2D 지도만 할 거면 없어도 됨)
