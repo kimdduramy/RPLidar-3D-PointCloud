@@ -1,10 +1,10 @@
 """
-청미프 라이다 도구 — 2D 지도 만들기 → 3D 만들기 → 결과 보기 → 코드 업데이트를 한 창에서 (노트북)
+청미프 라이다 도구 — 실시간 지도 → 2D 지도 만들기 → 3D 만들기 → 결과 보기 → 코드 업데이트를 한 창에서 (노트북)
 
   python laptop/gui.py        (또는 저장소 폴더의 run_gui.bat 더블클릭)
 
 하는 일
-  - 계산은 하지 않는다. laptop/slam2d.py, laptop/tilt3d.py를 "실행만" 한다.
+  - 계산은 하지 않는다. laptop/slam2d.py, laptop/tilt3d.py, laptop/live2d.py를 "실행만" 한다.
   - 실행할 때 로그 첫 줄에 실제 명령어를 찍는다 → GUI 없이도 같은 결과를 낼 수 있음 (보고서에 그대로 옮기기)
   - 옵션 칸은 각 스크립트의 build_parser()를 읽어 자동으로 만든다 (laptop/gui_options.py)
   - 녹화 파일(walk*.csv), data/, recordings/, config.yaml은 지우거나 덮어쓰지 않는다
@@ -43,6 +43,7 @@ ZIP_URL = "https://github.com/kimdduramy/rplidar-3d-pointcloud/archive/refs/head
 SEARCH_DIRS = ["data", "recordings"]  # 녹화·결과 파일을 찾는 폴더
 
 SCRIPTS = {"2d": "laptop/slam2d.py", "3d": "laptop/tilt3d.py"}
+LIVE_SCRIPT = "laptop/live2d.py"  # 실시간 지도 (켜 두는 프로그램이라 다른 실행과 따로 관리)
 
 # 위에 보일 옵션 (나머지는 "고급 옵션" 안). 팀이 써 보며 여기만 고치면 됨
 MAIN_OPTIONS = {
@@ -64,7 +65,7 @@ RESULT_KINDS = [("_map.png", "2D 지도 그림"), ("_3d.html", "3D 뷰어"), ("_
 
 # 업데이트(ZIP)할 때 복사하는 것. config.yaml, data/, recordings/, gui_settings.json은 복사 안 함
 UPDATE_DIRS = ("laptop", "rpi", "chungmi", "docs")
-UPDATE_FILES = ("README.md", "CLAUDE.md", "run_gui.bat")
+UPDATE_FILES = ("README.md", "CLAUDE.md", "run_gui.bat", "run_live.bat")
 
 WARN_BG = "#fff3b0"
 ERR_FG = "#c00000"
@@ -424,6 +425,8 @@ class App:
         self.settings = load_settings()
         self.q = queue.Queue()
         self.proc = None
+        self.live_proc = None   # 실시간 지도 프로그램 (켜져 있는 동안)
+        self.live_open_browser = False
         self.busy = False
         self._quiet_fail = False
         self.run_lines = []
@@ -516,6 +519,7 @@ class App:
         self.logtext.tag_configure("err", foreground=ERR_FG)
         self.logtext.tag_configure("ok", foreground="#1b7a1b")
 
+        self.tablive = self._tab_live()
         self.tab2d = self._tab_2d()
         self.tab3d = self._tab_3d()
         self.tabres = self._tab_results()
@@ -557,6 +561,240 @@ class App:
                   "패키지가 없다는 오류면: pip install -r requirements_laptop.txt",
                   foreground=ERR_FG, wraplength=600, justify="left").pack(anchor="w")
         return sf
+
+    # ------------------------------------------------ 실시간 지도 탭
+    def _tab_live(self):
+        sf = ScrollFrame(self.nb)
+        self.nb.add(sf, text="실시간 지도")
+        f = sf.inner
+        f.columnconfigure(1, weight=1)
+        ttk.Label(f, text="걸으면서 지도가 그려지는 걸 노트북·핸드폰 브라우저로 봐요 (laptop/live2d.py). "
+                  "계산은 노트북이 하고, 파이는 녹화하면서 측정값을 보내요.",
+                  foreground="#555", wraplength=560, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
+
+        ttk.Label(f, text="측정값 받을 곳", font=self.bold_font).grid(row=1, column=0, sticky="w", pady=(10, 3))
+        self.live_mode = tk.StringVar(value="live")
+        box = ttk.Frame(f)
+        box.grid(row=1, column=1, columnspan=2, sticky="w", pady=(10, 3))
+        ttk.Radiobutton(box, text="라즈베리파이 (실제 라이다)", value="live", variable=self.live_mode,
+                        command=self._live_mode_changed).pack(side="left")
+        ttk.Radiobutton(box, text="녹화 재생 (라이다 없이 시연·시험)", value="replay", variable=self.live_mode,
+                        command=self._live_mode_changed).pack(side="left", padx=(12, 0))
+
+        # 파이 쪽
+        self.live_pi = ttk.Frame(f)
+        self.live_pi.grid(row=2, column=0, columnspan=3, sticky="we")
+        self.live_pi.columnconfigure(1, weight=1)
+        ttk.Label(self.live_pi, text="녹화 이름").grid(row=0, column=0, sticky="w", pady=2)
+        self.live_name = tk.StringVar(value="walk20")
+        e = ttk.Entry(self.live_pi, textvariable=self.live_name, width=14)
+        e.grid(row=0, column=1, sticky="w")
+        ttk.Label(self.live_pi, text="파이에서 실행할 명령", font=self.bold_font).grid(row=1, column=0, sticky="w", pady=2)
+        self.live_picmd = tk.StringVar()
+        ttk.Entry(self.live_pi, textvariable=self.live_picmd, state="readonly").grid(row=1, column=1, sticky="we")
+        ttk.Button(self.live_pi, text="복사", command=lambda: self._copy(self.live_picmd.get())).grid(
+            row=1, column=2, padx=4)
+        ttk.Label(self.live_pi, text="ssh로 파이에 접속 → cd rplidar-3d-pointcloud && source .venv/bin/activate → 이 명령. "
+                  "같은 이름이 있으면 파이가 시간을 붙여 저장해요.", foreground="#555", wraplength=440,
+                  justify="left").grid(row=2, column=1, columnspan=2, sticky="w")
+        self.live_name.trace_add("write", lambda *_: self._update_picmd())
+        self._update_picmd()
+
+        # 재생 쪽
+        self.live_rp = ttk.Frame(f)
+        self.live_rp.grid(row=3, column=0, columnspan=3, sticky="we")
+        self.live_rp.columnconfigure(1, weight=1)
+        self.live_file = tk.StringVar(value="recordings/walk17.csv")
+        self._file_row(self.live_rp, 0, "녹화 파일", self.live_file, self._recordings,
+                       [("녹화 파일", "*.csv"), ("모든 파일", "*.*")])
+        opt = ttk.Frame(self.live_rp)
+        opt.grid(row=1, column=1, columnspan=2, sticky="w")
+        self.live_loop = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt, text="끝나면 처음부터 반복 (부스용)", variable=self.live_loop).pack(side="left")
+        ttk.Label(opt, text="   재생 속도 ×").pack(side="left")
+        self.live_speed = tk.StringVar(value="1")
+        ttk.Entry(opt, textvariable=self.live_speed, width=5).pack(side="left")
+
+        ttk.Label(f, text="몸에 가린 각도 (°)").grid(row=4, column=0, sticky="w", pady=(8, 2))
+        bl = ttk.Frame(f)
+        bl.grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 2))
+        self.live_blind = (tk.StringVar(), tk.StringVar())
+        ttk.Entry(bl, textvariable=self.live_blind[0], width=6).pack(side="left")
+        ttk.Label(bl, text=" ~ ").pack(side="left")
+        ttk.Entry(bl, textvariable=self.live_blind[1], width=6).pack(side="left")
+        ttk.Label(bl, text="   가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요", foreground="#555").pack(side="left")
+
+        btns = ttk.Frame(f)
+        btns.grid(row=5, column=0, columnspan=3, sticky="w", pady=12)
+        self.live_start_btn = ttk.Button(btns, text="실시간 지도 켜기", style="Run.TButton", command=self.live_start)
+        self.live_start_btn.pack(side="left")
+        self.live_stop_btn = ttk.Button(btns, text="끄기", command=self.live_stop, state="disabled")
+        self.live_stop_btn.pack(side="left", padx=6)
+        self.live_browser_btn = ttk.Button(btns, text="브라우저로 보기", state="disabled",
+                                           command=lambda: webbrowser.open(self.live_local_url))
+        self.live_browser_btn.pack(side="left")
+
+        self.live_state = ttk.Label(f, text="꺼져 있어요", font=self.big_font, foreground="#777")
+        self.live_state.grid(row=6, column=0, columnspan=3, sticky="w")
+
+        ttk.Label(f, text="핸드폰 주소", font=self.bold_font).grid(row=7, column=0, sticky="w", pady=(8, 2))
+        self.live_url = tk.StringVar(value="(켜면 나와요)")
+        ttk.Entry(f, textvariable=self.live_url, state="readonly", font=self.big_font).grid(
+            row=7, column=1, sticky="we", pady=(8, 2))
+        ttk.Button(f, text="복사", command=lambda: self._copy(self.live_url.get())).grid(
+            row=7, column=2, padx=4, pady=(8, 2))
+        self.live_url_more = ttk.Label(f, text="", foreground="#555")
+        self.live_url_more.grid(row=8, column=1, columnspan=2, sticky="w")
+        ttk.Label(f, text="핸드폰을 노트북 핫스팟에 연결하고(모바일 데이터 말고), 브라우저에 이 주소를 입력하세요.\n"
+                  "처음 켤 때 윈도우 방화벽 창이 뜨면 꼭 [허용]을 누르세요. 안 누르면 파이·핸드폰이 접속을 못 해요.",
+                  foreground="#555", wraplength=560, justify="left").grid(row=9, column=0, columnspan=3,
+                                                                           sticky="w", pady=(6, 0))
+        self.live_local_url = "http://localhost:8000"
+        self._live_mode_changed()
+        return sf
+
+    def _update_picmd(self):
+        name = self.live_name.get().strip() or "walk20"
+        self.live_picmd.set(f"python rpi/record_2d.py --name {name} --live")
+
+    def _copy(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.log(f"복사했어요: {text}", "ok")
+
+    def _live_mode_changed(self):
+        if self.live_mode.get() == "live":
+            self.live_rp.grid_remove()
+            self.live_pi.grid()
+        else:
+            self.live_pi.grid_remove()
+            self.live_rp.grid()
+        self._set_preview(self.tablive if hasattr(self, "tablive") else None, None, "실시간 지도는 브라우저에 나와요",
+                          "1. [실시간 지도 켜기]\n2. 노트북 브라우저가 열리고, 핸드폰은 아래 주소로 접속\n"
+                          + ("3. 파이에서 위 명령으로 녹화 시작 → 3초 가만히 → 천천히 걷기\n"
+                             "4. 다 걸었으면 파이에서 Ctrl + C, 여기서 [끄기]\n\n"
+                             "와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요. 노트북도 받은 값을 "
+                             "data/live_시분초.csv 로 예비 저장해요 (2D 지도 탭에서 바로 쓸 수 있어요)."
+                             if self.live_mode.get() == "live" else
+                             "3. 녹화가 실제 속도로 다시 재생되며 지도가 그려져요 (장비에 문제가 있을 때 시연용)"))
+
+    def live_start(self):
+        if self.live_proc is not None:
+            return
+        if not os.path.exists(absp(LIVE_SCRIPT)):
+            messagebox.showwarning("실시간 지도", f"{LIVE_SCRIPT} 파일이 없어요. [업데이트]로 최신 코드를 받아 주세요.",
+                                   parent=self.root)
+            return
+        cmd = [sys.executable, LIVE_SCRIPT, "--no-browser", "--stdin-stop"]
+        if self.live_mode.get() == "replay":
+            p = self.live_file.get().strip()
+            if not p or not os.path.isfile(absp(p)):
+                messagebox.showwarning("녹화 파일", "재생할 녹화 파일을 골라 주세요.", parent=self.root)
+                return
+            try:
+                sp = float(self.live_speed.get())
+                if sp <= 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning("입력 확인", "재생 속도에는 0보다 큰 숫자를 넣어 주세요 (예: 1).",
+                                       parent=self.root)
+                return
+            cmd += ["--replay", p]
+            if sp != 1:
+                cmd += ["--speed", self.live_speed.get().strip()]
+            if self.live_loop.get():
+                cmd.append("--loop")
+        a, b = (v.get().strip() for v in self.live_blind)
+        if a or b:
+            try:
+                float(a), float(b)
+            except ValueError:
+                messagebox.showwarning("입력 확인", "'몸에 가린 각도'에는 숫자 두 개를 넣어 주세요 (예: 150, 210).",
+                                       parent=self.root)
+                return
+            cmd += ["--blind", a, b]
+        self.save_settings()
+        self.log("")
+        self.log(show_cmd([c for c in cmd if c not in ("--no-browser", "--stdin-stop")]), "cmd")
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", MPLBACKEND="Agg")
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace", env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as e:
+            self.log(f"실행할 수 없어요: {e}", "err")
+            return
+        self.live_proc = proc
+        self.live_open_browser = True
+        self.live_url.set("(준비 중…)")
+        self.live_url_more.configure(text="")
+        self.live_urls = []
+        self._live_buttons(True)
+        self.live_state.configure(text="켜는 중…", foreground="#b05000")
+
+        def read():
+            for line in proc.stdout:
+                self.q.put(("live", line.rstrip("\r\n")))
+            self.q.put(("live_end", proc.wait()))
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def _live_buttons(self, on):
+        self.live_start_btn.configure(state="disabled" if on else "normal")
+        self.live_stop_btn.configure(state="normal" if on else "disabled")
+        self.live_browser_btn.configure(state="normal" if on else "disabled")
+
+    def _live_line(self, line):
+        self.log(line)
+        m = re.search(r"노트북: (http://\S+)", line)
+        if m:
+            self.live_local_url = m.group(1)
+            src = "녹화 재생 중" if self.live_mode.get() == "replay" else "켜져 있어요 — 파이에서 녹화를 시작하세요"
+            self.live_state.configure(text=src, foreground="#1b7a1b")
+            if self.live_open_browser:
+                self.live_open_browser = False
+                webbrowser.open(self.live_local_url)
+        m = re.search(r"핸드폰: (http://\S+)", line)
+        if m:
+            self.live_urls.append(m.group(1))
+            self.live_url.set(self.live_urls[0])
+            if len(self.live_urls) > 1:
+                self.live_url_more.configure(text="안 되면: " + ", ".join(self.live_urls[1:]))
+        if "새 녹화 받는 중" in line:
+            self.live_state.configure(text="파이에서 받는 중 — 지도 그리는 중", foreground="#1b7a1b")
+
+    def _live_end(self, code):
+        self.live_proc = None
+        self._live_buttons(False)
+        self.live_state.configure(text="꺼져 있어요", foreground="#777")
+        self.live_url.set("(켜면 나와요)")
+        self.live_url_more.configure(text="")
+        if code not in (0, None) and code > 0:
+            self.log(f"✘ 실시간 지도가 오류로 꺼졌어요 (종료 코드 {code}) — 위 로그를 확인하세요", "err")
+        else:
+            self.log("✔ 실시간 지도 꺼짐", "ok")
+
+    def live_stop(self, wait=False):
+        proc = self.live_proc
+        if proc is None:
+            return
+        self.live_state.configure(text="끄는 중…", foreground="#b05000")
+
+        def stop():
+            try:
+                proc.stdin.close()  # live2d.py --stdin-stop → 저장 파일을 닫고 끝냄
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+
+        if wait:
+            stop()
+        else:
+            threading.Thread(target=stop, daemon=True).start()
 
     # ------------------------------------------------ 2D 탭
     def _tab_2d(self):
@@ -867,6 +1105,8 @@ class App:
 
     # ------------------------------------------------ 미리보기
     def _set_preview(self, tab, path, summary, hint):
+        if tab is None:
+            return
         self.tab_preview[str(tab)] = (path, summary, hint)
         if self.nb.select() == str(tab):
             self.preview.show(path, summary, hint)
@@ -948,7 +1188,11 @@ class App:
         try:
             while True:
                 item = self.q.get_nowait()
-                if item[0] == "line":
+                if item[0] == "live":
+                    self._live_line(item[1])
+                elif item[0] == "live_end":
+                    self._live_end(item[1])
+                elif item[0] == "line":
                     self.run_lines.append(item[1])
                     self.log(item[1])
                 else:
@@ -1013,6 +1257,16 @@ class App:
     # ------------------------------------------------ 설정 기억
     def _load_tab_settings(self):
         s = self.settings
+        tl = s.get("live") or {}
+        if tl.get("mode") in ("live", "replay"):
+            self.live_mode.set(tl["mode"])
+        for key, var in (("name", self.live_name), ("file", self.live_file), ("speed", self.live_speed)):
+            if tl.get(key):
+                var.set(tl[key])
+        self.live_loop.set(tl.get("loop", True))
+        for v, val in zip(self.live_blind, tl.get("blind") or ["", ""]):
+            v.set(val)
+        self._live_mode_changed()
         t2 = s.get("2d") or {}
         if self.form2d_main is not None:
             self.file2d.set(t2.get("file", ""))
@@ -1042,6 +1296,9 @@ class App:
     def save_settings(self):
         s = self.settings
         s["geometry"] = self.root.geometry()
+        s["live"] = {"mode": self.live_mode.get(), "name": self.live_name.get(), "file": self.live_file.get(),
+                     "speed": self.live_speed.get(), "loop": self.live_loop.get(),
+                     "blind": [v.get() for v in self.live_blind]}
         if self.form2d_main is not None:
             s["2d"] = {"file": self.file2d.get(), "main": self.form2d_main.values(),
                        "adv": self.form2d_adv.values(), "adv_open": self.adv2d.open.get()}
@@ -1057,6 +1314,7 @@ class App:
             pass
 
     def on_close(self):
+        self.live_stop(wait=True)
         proc = self.proc
         if proc is not None and proc.poll() is None:  # 실행 중이면 끝내고 닫기
             proc.terminate()

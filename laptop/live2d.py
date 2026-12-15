@@ -142,6 +142,8 @@ class Live:
             self._open_save()
         if self.save_f:
             self.save_f.writelines(f"{n},{t:.3f},{a:.2f},{b:.1f},{int(c)}\n" for a, b, c in zip(th, d, qual))
+            if n % 10 == 0:
+                self.save_f.flush()  # 갑자기 꺼져도 거의 다 남게
         self.last_t = t
         t0 = time.perf_counter()
         out = self.slam.step(t, th, d)
@@ -294,6 +296,7 @@ def build_parser():
     ap.add_argument("--save-dir", default="data", help="받은 측정값 예비 저장 폴더")
     ap.add_argument("--no-save", action="store_true", help="받은 측정값을 저장하지 않음")
     ap.add_argument("--no-browser", action="store_true", help="노트북 브라우저를 자동으로 열지 않음")
+    ap.add_argument("--stdin-stop", action="store_true", help="(GUI용) 입력이 닫히면 깔끔하게 종료")
     ap.add_argument("--max-lag", type=int, default=5, help="계산이 이만큼 바퀴 밀리면 오래된 바퀴는 건너뜀")
     ap.add_argument("--min-range", type=float, default=0.30, help="이보다 가까운 점 무시(m) — 들고 있는 사람 몸")
     ap.add_argument("--blind", type=float, nargs=2, metavar=("FROM", "TO"), help="무시할 라이다 각도 범위(°)")
@@ -331,6 +334,15 @@ def main(argv=None):
     if not a.replay:
         print("  파이에서: python rpi/record_2d.py --name walkNN --live")
     print("  끝내려면 Ctrl + C")
+    if a.stdin_stop:  # GUI가 [멈추기]를 누르면 입력을 닫음 → 저장 파일을 닫고 끝냄
+        def wait_stdin():
+            try:
+                while sys.stdin.read(1024):
+                    pass
+            except Exception:
+                pass
+            threading.Thread(target=server.shutdown, daemon=True).start()
+        threading.Thread(target=wait_stdin, daemon=True).start()
     if not a.no_browser:
         threading.Timer(1.0, webbrowser.open, args=(f"http://localhost:{a.port}",)).start()
     try:
