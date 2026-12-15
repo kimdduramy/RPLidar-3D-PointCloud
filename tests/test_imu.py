@@ -85,6 +85,38 @@ class FusionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "덮지"):
             imu.Motion(self.args, 10)
 
+    def test_late_still(self):
+        # 시작 때 0.6초 동안 회전한 후 멈춰도 첫 회전량을 잃지 않는다.
+        phone(self.path, gyro_only=True)
+        with self.path.open(encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+        for r in rows[1:]:
+            if 3 <= float(r[0]) < 3.6:
+                r[4] = "0.505"
+        with self.path.open("w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows(rows)
+        m = imu.Motion(self.args, 10)
+        self.assertAlmostEqual(m.turn(0, 2), 0.295, places=3)
+        self.assertAlmostEqual(m.turn(3, 4), yaw(4), places=3)
+
+    def test_reconstruct_before_anchor(self):
+        t = np.arange(301) / 50
+        rate = np.zeros((len(t), 3))
+        rate[:, 0] = -0.4 * np.clip(1 - t, 0, 1)
+        p = 0.3 + 0.2 * (1 - np.maximum(1 - t, 0) ** 2)
+        acc = 9.81 * np.column_stack([np.zeros_like(t), -np.sin(p), np.cos(p)])
+        bias, v, begin = imu.calibration(t, rate, t, acc)
+        self.assertGreaterEqual(begin, 1)
+        up = imu.gravity(t, rate - bias, t, acc, v, begin)
+        np.testing.assert_allclose(up, acc / 9.81, atol=1e-5)
+
+    def test_no_still(self):
+        t = np.arange(501) / 50
+        rate = np.zeros((len(t), 3))
+        rate[t < 6, 2] = 0.4
+        with self.assertRaisesRegex(ValueError, "안정된 자이로"):
+            imu.calibration(t, rate)
+
     def test_2d(self):
         phone(self.path)
         scans = list(room())

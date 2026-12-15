@@ -739,7 +739,7 @@ class App:
         self.pi_stop_btn.pack(side="left", padx=8)
         self.pi_state = ttk.Label(c2, text="", font=self.big_font, foreground="#777")
         self.pi_state.grid(row=2, column=0, sticky="w")
-        self._hint(c2, "녹화 시작 → 3초 가만히 → 천천히 걷기 (머리 위, 수평으로). "
+        self._hint(c2, "녹화 시작 → 첫 점이 뜬 뒤 3초까지 가만히 → 천천히 걷기 (머리 위, 수평으로). "
                    "실시간 지도와 브라우저는 저절로 켜져요.").grid(row=3, column=0, sticky="w")
 
         phone = ttk.Frame(c2)
@@ -1040,9 +1040,9 @@ class App:
         if self.phone_stop and not self.phone_stop.is_set() and self.phone_values.get():
             self.pair_phone = self.phone_path.get()
         if self.pair_phone:
-            self.log("[스마트폰] 라이다와 시간을 맞추는 중 · 처음 3초간 멈춰 주세요.")
+            self.log("[스마트폰] 시간 맞추는 중 · 지금부터 첫 점이 뜬 뒤 3초까지 멈춰 주세요.")
         self.pi_start_btn.configure(state="disabled")
-        self.pi_state.configure(text="녹화 시작하는 중… (라이다가 돌기 시작하면 3초 가만히)", foreground="#b05000")
+        self.pi_state.configure(text="녹화 시작하는 중… (첫 점이 뜬 뒤 3초까지 가만히)", foreground="#b05000")
         self.log(f"[파이] 녹화 시작 요청: {name}", "cmd")
         self._bg(lambda: self._pi_call("POST", f"/start?name={name}", timeout=8), self._pi_started)
 
@@ -1222,7 +1222,7 @@ class App:
         if self.live_mode.get() == "live":
             steps = ("1. 노트북 핫스팟 켜기 → 파이 전원 켜기\n"
                      "2. ① 파이 연결이 '● 파이 연결됨'인지 확인\n"
-                     "3. ② [● 녹화 시작] → 3초 가만히 → 천천히 걷기\n"
+                     "3. ② [● 녹화 시작] → 첫 점이 뜬 뒤 3초까지 가만히 → 천천히 걷기\n"
                      "4. 핸드폰은 '화면 보기'의 주소로 접속\n"
                      "5. [■ 녹화 끝] → 파일이 data/ 로 들어옴\n"
                      "6. ③ [깨끗한 2D 지도 만들기]\n\n"
