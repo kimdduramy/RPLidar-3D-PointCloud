@@ -29,6 +29,8 @@ run_gui.bat            [노트북] 더블클릭 → GUI (2D 지도 · 3D · 결�
 laptop/gui.py          [노트북] GUI 본체 (slam2d.py, tilt3d.py를 실행만 함) / gui_options.py: 옵션 칸 자동 만들기
 run_live.bat           [노트북] 더블클릭 → 실시간 2D 지도 (노트북·핸드폰 브라우저로 보기)
 rpi/record_2d.py       [파이] ① 걸으면서 측정값 녹화 → data/walkNN.csv (--live: 노트북으로도 보냄)
+rpi/pi_agent.py        [파이] 조종 프로그램: GUI 버튼으로 녹화 시작·끝, 파일 가져오기, 코드 업데이트 (파이가 켜지면 자동 실행)
+rpi/install_agent.sh   [파이] 조종 프로그램을 자동 실행으로 설치 (처음 한 번, GUI의 [파이 처음 설정]이 실행해 줌)
 laptop/live2d.py       [노트북] 실시간 2D 지도: 파이에서 받거나 녹화를 재생 → 웹페이지(live_view.html)
 laptop/slam2d.py       [노트북] ① 녹화 파일 → 2D 지도 + 경로
 laptop/tilt3d.py       [노트북] 기울인 녹화 + 2D 경로 + 높이·기울기 → 3D (돌려 보는 html 뷰어, ply, png)

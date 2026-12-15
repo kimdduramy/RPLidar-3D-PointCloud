@@ -23,6 +23,7 @@ import sys
 import threading
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 import zipfile
@@ -44,6 +45,8 @@ SEARCH_DIRS = ["data", "recordings"]  # 녹화·결과 파일을 찾는 폴더
 
 SCRIPTS = {"2d": "laptop/slam2d.py", "3d": "laptop/tilt3d.py"}
 LIVE_SCRIPT = "laptop/live2d.py"  # 실시간 지도 (켜 두는 프로그램이라 다른 실행과 따로 관리)
+PI_HOST, PI_USER, PI_PORT = "192.168.137.210", "bsraspberryy", 8100  # 파이 조종 프로그램 (rpi/pi_agent.py)
+PI_REPO = "rplidar-3d-pointcloud"  # 파이에서 저장소 폴더 이름 (홈 폴더 안)
 
 # 위에 보일 옵션 (나머지는 "고급 옵션" 안). 팀이 써 보며 여기만 고치면 됨
 MAIN_OPTIONS = {
@@ -427,6 +430,10 @@ class App:
         self.proc = None
         self.live_proc = None   # 실시간 지도 프로그램 (켜져 있는 동안)
         self.live_open_browser = False
+        self.pi_busy = False
+        self.closing = False
+        self.live_mode_cache = "live"
+        self.pi_host_cache = PI_HOST
         self.busy = False
         self._quiet_fail = False
         self.run_lines = []
@@ -453,6 +460,9 @@ class App:
         self._load_tab_settings()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self._poll)
+        self.pi_host.trace_add("write", lambda *_: setattr(self, "pi_host_cache", self.pi_host.get().strip()))
+        self.pi_host_cache = self.pi_host.get().strip()
+        threading.Thread(target=self._pi_poll_loop, daemon=True).start()
         for key, err in self.opt_err.items():
             self.log(f"{SCRIPTS[key]}를 읽지 못했어요 — {err}", "err")
             if "No module named" in err:
@@ -581,24 +591,68 @@ class App:
         ttk.Radiobutton(box, text="녹화 재생 (라이다 없이 시연·시험)", value="replay", variable=self.live_mode,
                         command=self._live_mode_changed).pack(side="left", padx=(12, 0))
 
-        # 파이 쪽
+        # 파이 쪽: 파이 조종 프로그램(rpi/pi_agent.py)에 버튼으로 명령
         self.live_pi = ttk.Frame(f)
         self.live_pi.grid(row=2, column=0, columnspan=3, sticky="we")
         self.live_pi.columnconfigure(1, weight=1)
-        ttk.Label(self.live_pi, text="녹화 이름").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(self.live_pi, text="파이 주소").grid(row=0, column=0, sticky="w", pady=2)
+        hb = ttk.Frame(self.live_pi)
+        hb.grid(row=0, column=1, columnspan=2, sticky="w")
+        self.pi_host = tk.StringVar(value=PI_HOST)
+        ttk.Entry(hb, textvariable=self.pi_host, width=16).pack(side="left")
+        ttk.Label(hb, text="  사용자").pack(side="left")
+        self.pi_user = tk.StringVar(value=PI_USER)
+        ttk.Entry(hb, textvariable=self.pi_user, width=14).pack(side="left")
+        self.pi_conn = ttk.Label(hb, text="  ● 확인 중…", foreground="#777", font=self.bold_font)
+        self.pi_conn.pack(side="left", padx=(10, 0))
+        ttk.Label(self.live_pi, text="녹화 이름").grid(row=1, column=0, sticky="w", pady=2)
+        nb_ = ttk.Frame(self.live_pi)
+        nb_.grid(row=1, column=1, columnspan=2, sticky="w")
         self.live_name = tk.StringVar(value="walk20")
-        e = ttk.Entry(self.live_pi, textvariable=self.live_name, width=14)
-        e.grid(row=0, column=1, sticky="w")
-        ttk.Label(self.live_pi, text="파이에서 실행할 명령", font=self.bold_font).grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(nb_, textvariable=self.live_name, width=14).pack(side="left")
+        ttk.Label(nb_, text="  영어·숫자만. 끝나면 번호가 저절로 1 올라가요", foreground="#555").pack(side="left")
+
+        pb = ttk.Frame(self.live_pi)
+        pb.grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 2))
+        self.pi_start_btn = ttk.Button(pb, text="● 녹화 시작", style="Run.TButton", command=self.pi_start,
+                                       state="disabled")
+        self.pi_start_btn.pack(side="left")
+        self.pi_stop_btn = ttk.Button(pb, text="■ 녹화 끝", style="Run.TButton", command=self.pi_stop,
+                                      state="disabled")
+        self.pi_stop_btn.pack(side="left", padx=6)
+        self.pi_files_btn = ttk.Button(pb, text="파이 녹화 파일 가져오기…", command=self.pi_pick_files,
+                                       state="disabled")
+        self.pi_files_btn.pack(side="left")
+        self.pi_state = ttk.Label(self.live_pi, text="", font=self.big_font, foreground="#777")
+        self.pi_state.grid(row=3, column=0, columnspan=3, sticky="w")
+        ttk.Label(self.live_pi, text="[녹화 시작]을 누르면 실시간 지도도 같이 켜져요. [녹화 끝]을 누르면 녹화 파일이 "
+                  "노트북 data/ 로 저절로 들어와요.", foreground="#555", wraplength=520,
+                  justify="left").grid(row=4, column=0, columnspan=3, sticky="w")
+
+        self.pi_admin = Collapsible(self.live_pi, "파이 관리 (처음 설정 · 코드 업데이트 · 직접 명령)")
+        self.pi_admin.grid(row=5, column=0, columnspan=3, sticky="we", pady=(6, 0))
+        ab = self.pi_admin.body
+        ab.columnconfigure(1, weight=1)
+        bx = ttk.Frame(ab)
+        bx.grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Button(bx, text="파이 처음 설정 (한 번만)", command=self.pi_setup).pack(side="left")
+        self.pi_update_btn = ttk.Button(bx, text="파이 코드 업데이트", command=self.pi_update, state="disabled")
+        self.pi_update_btn.pack(side="left", padx=6)
+        ttk.Label(ab, text="처음 설정: 검은 창이 뜨면 yes와 파이 비밀번호만 입력하세요. 그 뒤로는 파이를 켜기만 하면 "
+                  "위 버튼들이 돼요. 코드 업데이트: 파이가 인터넷에 연결돼 있어야 해요 (노트북 핫스팟이 인터넷에 연결된 상태).",
+                  foreground="#555", wraplength=500, justify="left").grid(row=1, column=0, columnspan=3, sticky="w")
+        ttk.Label(ab, text="직접 명령 (버튼이 안 될 때)").grid(row=2, column=0, sticky="w", pady=(6, 2))
         self.live_picmd = tk.StringVar()
-        ttk.Entry(self.live_pi, textvariable=self.live_picmd, state="readonly").grid(row=1, column=1, sticky="we")
-        ttk.Button(self.live_pi, text="복사", command=lambda: self._copy(self.live_picmd.get())).grid(
-            row=1, column=2, padx=4)
-        ttk.Label(self.live_pi, text="ssh로 파이에 접속 → cd rplidar-3d-pointcloud && source .venv/bin/activate → 이 명령. "
-                  "같은 이름이 있으면 파이가 시간을 붙여 저장해요.", foreground="#555", wraplength=440,
-                  justify="left").grid(row=2, column=1, columnspan=2, sticky="w")
+        ttk.Entry(ab, textvariable=self.live_picmd, state="readonly").grid(row=2, column=1, sticky="we",
+                                                                         pady=(6, 2))
+        ttk.Button(ab, text="복사", command=lambda: self._copy(self.live_picmd.get())).grid(
+            row=2, column=2, padx=4, pady=(6, 2))
         self.live_name.trace_add("write", lambda *_: self._update_picmd())
         self._update_picmd()
+        self.pi_since = 0
+        self.pi_note = ""
+        self.pi_recording = False
+        self.pi_ok = False
 
         # 재생 쪽
         self.live_rp = ttk.Frame(f)
@@ -653,9 +707,234 @@ class App:
         self._live_mode_changed()
         return sf
 
+    # ---------------- 파이 조종 (rpi/pi_agent.py, 포트 8100)
+    def _pi_url(self, path):
+        return f"http://{self.pi_host_cache}:{PI_PORT}{path}"
+
+    def _pi_call(self, method, path, timeout=5.0):
+        req = urllib.request.Request(self._pi_url(path), method=method, data=b"" if method == "POST" else None)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def _bg(self, func, done):
+        """func()를 별도 스레드에서 → done(결과 또는 예외)를 화면 스레드에서"""
+        def work():
+            try:
+                res = func()
+            except Exception as e:
+                res = e
+            self.q.put(("ui", done, res))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _pi_poll_loop(self):
+        """1.5초마다 파이 상태 확인 (실시간 지도 탭이 '라즈베리파이'일 때만)"""
+        import time
+        while not self.closing:
+            if self.live_mode_cache == "live":
+                try:
+                    st = self._pi_call("GET", f"/status?since={self.pi_since}", timeout=1.5)
+                except Exception:
+                    st = None
+                self.q.put(("ui", self._pi_status, st))
+            time.sleep(1.5)
+
+    def _pi_status(self, st):
+        if st is None:
+            self.pi_ok = False
+            self.pi_conn.configure(text="  ● 파이 연결 안 됨", foreground=ERR_FG)
+            self.pi_state.configure(text="파이 전원·핫스팟 연결을 확인하세요. 처음이면 아래 [파이 관리] → [파이 처음 설정]",
+                                    foreground="#777", font=self.bold_font)
+            for b in (self.pi_start_btn, self.pi_stop_btn, self.pi_files_btn, self.pi_update_btn):
+                b.configure(state="disabled")
+            return
+        self.pi_ok = True
+        self.pi_conn.configure(text="  ● 파이 연결됨", foreground="#1b7a1b")
+        if st["n_line"] < self.pi_since:  # 파이 조종 프로그램이 다시 켜짐
+            self.pi_since = 0
+        else:
+            self.pi_since = st["n_line"]
+            for ln in st["lines"]:
+                if ln.strip():
+                    self.log("[파이] " + ln)
+        self.pi_recording = st["recording"]
+        busy = st.get("updating") or self.pi_busy
+        self.pi_start_btn.configure(state="disabled" if (self.pi_recording or busy) else "normal")
+        self.pi_stop_btn.configure(state="normal" if (self.pi_recording and not self.pi_busy) else "disabled")
+        self.pi_files_btn.configure(state="disabled" if busy else "normal")
+        self.pi_update_btn.configure(state="disabled" if (self.pi_recording or busy) else "normal")
+        if self.pi_recording:
+            el = int(st.get("elapsed") or 0)
+            self.pi_state.configure(text=f"● 녹화 중 {el // 60}분 {el % 60:02d}초 — {st.get('name')}",
+                                    foreground=ERR_FG, font=self.big_font)
+        elif not self.pi_busy:
+            self.pi_state.configure(text=self.pi_note or "녹화 준비됨", foreground="#1b7a1b", font=self.big_font)
+
+    def pi_start(self):
+        name = self.live_name.get().strip()
+        if not re.match(r"^[A-Za-z0-9_\-]{1,40}$", name):
+            messagebox.showwarning("녹화 이름", "녹화 이름은 영어·숫자·_만 써 주세요 (예: walk20).", parent=self.root)
+            return
+        if self.live_proc is None:
+            self.live_start()  # 실시간 지도도 같이 켬
+            if self.live_proc is None:
+                return
+        self.pi_busy = True
+        self.pi_note = ""
+        self.pi_start_btn.configure(state="disabled")
+        self.pi_state.configure(text="녹화 시작하는 중… (라이다가 돌기 시작하면 3초 가만히)", foreground="#b05000")
+        self.log(f"[파이] 녹화 시작 요청: {name}", "cmd")
+        self._bg(lambda: self._pi_call("POST", f"/start?name={name}", timeout=8), self._pi_started)
+
+    def _pi_started(self, res):
+        self.pi_busy = False
+        if isinstance(res, Exception):
+            self.log(f"파이에 녹화 시작을 보내지 못했어요: {res}", "err")
+            messagebox.showwarning("녹화 시작", "파이와 연결이 안 돼요. 파이 전원과 핫스팟 연결을 확인하세요.",
+                                   parent=self.root)
+        elif not res.get("ok"):
+            messagebox.showwarning("녹화 시작", res.get("msg", "녹화를 시작하지 못했어요"), parent=self.root)
+
+    def pi_stop(self):
+        self.pi_busy = True
+        self.pi_stop_btn.configure(state="disabled")
+        self.pi_state.configure(text="녹화 끝내는 중…", foreground="#b05000")
+        self._bg(lambda: self._pi_call("POST", "/stop", timeout=25), self._pi_stopped)
+
+    def _pi_stopped(self, res):
+        if isinstance(res, Exception) or not res.get("ok"):
+            self.pi_busy = False
+            msg = str(res) if isinstance(res, Exception) else res.get("msg")
+            self.log(f"녹화 끝내기 실패: {msg}", "err")
+            messagebox.showwarning("녹화 끝", f"녹화를 끝내지 못했어요: {msg}", parent=self.root)
+            return
+        name = res.get("last_saved")
+        m = re.match(r"^(.*?)(\d+)$", self.live_name.get().strip())
+        if m:  # walk20 → walk21
+            self.live_name.set(f"{m.group(1)}{int(m.group(2)) + 1:0{len(m.group(2))}d}")
+        if not name:
+            self.pi_busy = False
+            self.log("파이에서 저장된 파일 이름을 못 찾았어요 — [파이 녹화 파일 가져오기…]로 가져오세요", "warn")
+            return
+        self.pi_download(name)
+
+    def pi_download(self, name, after=None):
+        self.pi_busy = True
+        self.pi_state.configure(text=f"{name} 노트북으로 가져오는 중…", foreground="#b05000")
+
+        def work():
+            import time
+            os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
+            tmp = os.path.join(ROOT, "data", name + ".part")
+            with urllib.request.urlopen(self._pi_url("/file/" + urllib.parse.quote(name)), timeout=30) as r, \
+                    open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f)
+            target = os.path.join(ROOT, "data", name)
+            if os.path.exists(target):  # 녹화 파일은 덮어쓰지 않음
+                if os.path.getsize(target) == os.path.getsize(tmp):
+                    os.remove(tmp)
+                    return target, "이미 같은 파일이 있어요"
+                stem, ext = os.path.splitext(name)
+                target = os.path.join(ROOT, "data", f"{stem}_{time.strftime('%H%M%S')}{ext}")
+            os.replace(tmp, target)
+            return target, ""
+
+        def done(res):
+            self._pi_downloaded(res)
+            if after and not isinstance(res, Exception):
+                after()
+        self._bg(work, done)
+
+    def _pi_downloaded(self, res):
+        self.pi_busy = False
+        if isinstance(res, Exception):
+            self.log(f"녹화 파일을 가져오지 못했어요: {res}", "err")
+            messagebox.showwarning("파일 가져오기", f"녹화 파일을 가져오지 못했어요.\n{res}", parent=self.root)
+            return
+        path, note = res
+        self.log(f"✔ 녹화 파일: {rel(path)} {note}".rstrip(), "ok")
+        self.pi_note = f"녹화 준비됨 (방금 저장: {rel(path)})"
+        self.pi_state.configure(text=self.pi_note, foreground="#1b7a1b")
+        if self.form2d_main is not None:
+            self.file2d.set(rel(path))
+            self.log("2D 지도 탭에 이 파일을 채웠어요 → [2D 지도 만들기]로 깨끗한 지도를 만들 수 있어요", "ok")
+
+    def pi_pick_files(self):
+        def got(res):
+            if isinstance(res, Exception):
+                messagebox.showwarning("파일 가져오기", "파이와 연결이 안 돼요.", parent=self.root)
+                return
+            files = [x for x in res.get("files", []) if not x["name"].endswith(".part")]
+            if not files:
+                messagebox.showinfo("파일 가져오기", "파이 data/ 에 녹화 파일이 없어요.", parent=self.root)
+                return
+            import time
+            win = tk.Toplevel(self.root)
+            win.title("파이 녹화 파일")
+            win.transient(self.root)
+            ttk.Label(win, text="가져올 파일을 고르세요 (최신이 위, 여러 개 선택 가능)", padding=6).pack(anchor="w")
+            lb = tk.Listbox(win, selectmode="extended", width=52, height=min(15, len(files)), font=self.log_font)
+            for x in files:
+                lb.insert("end", f"{x['name']}   {x['size'] / 1e6:.1f} MB   "
+                                 f"{time.strftime('%m-%d %H:%M', time.localtime(x['mtime']))}")
+            lb.pack(fill="both", expand=True, padx=6)
+            lb.selection_set(0)
+
+            def ok():
+                names = [files[i]["name"] for i in lb.curselection()]
+                win.destroy()
+                self._download_many(names)
+            ttk.Button(win, text="노트북으로 가져오기", command=ok).pack(pady=6)
+
+        self._bg(lambda: self._pi_call("GET", "/status?since=999999999", timeout=3), got)
+
+    def _download_many(self, names):
+        """파일을 하나씩 차례로 가져옴"""
+        if names:
+            self.pi_download(names[0], after=lambda: self._download_many(names[1:]))
+
+    def pi_update(self):
+        if not messagebox.askyesno("파이 코드 업데이트", "파이에서 git pull로 최신 코드를 받아요.\n"
+                                   "파이가 인터넷에 연결돼 있어야 해요. 계속할까요?", parent=self.root):
+            return
+        self.pi_busy = True
+        self.pi_state.configure(text="파이 코드 업데이트 중…", foreground="#b05000")
+
+        def done(res):
+            self.pi_busy = False
+            if isinstance(res, Exception):
+                messagebox.showwarning("파이 코드 업데이트", f"파이와 연결이 안 돼요.\n{res}", parent=self.root)
+            else:
+                (messagebox.showinfo if res.get("ok") else messagebox.showwarning)(
+                    "파이 코드 업데이트", res.get("msg", ""), parent=self.root)
+        self._bg(lambda: self._pi_call("POST", "/update", timeout=150), done)
+
+    def pi_setup(self):
+        host, user = self.pi_host.get().strip(), self.pi_user.get().strip()
+        remote = (f"cd ~/{PI_REPO} && git pull && bash rpi/install_agent.sh; echo; "
+                  "read -p '엔터를 누르면 창이 닫혀요 '")
+        sshcmd = f'ssh -t {user}@{host} "{remote}"'
+        if sys.platform != "win32":
+            self._copy(sshcmd)
+            messagebox.showinfo("파이 처음 설정", "터미널에 붙여 넣어 실행하세요 (명령을 복사했어요):\n\n" + sshcmd,
+                                parent=self.root)
+            return
+        if not messagebox.askokcancel(
+                "파이 처음 설정 (한 번만)",
+                "검은 창이 열려요. 그 창에서:\n\n"
+                "1. 'Are you sure you want to continue connecting' 이 나오면 yes 입력 → 엔터\n"
+                "2. password 를 물으면 파이 비밀번호 입력 → 엔터 (입력해도 글자가 안 보이는 게 정상)\n"
+                "3. 한 번 더 물으면 같은 비밀번호\n"
+                "4. '✔ 설치 끝'이 나오면 엔터로 창 닫기\n\n"
+                "파이가 인터넷에 연결돼 있어야 최신 코드를 받아요 (노트북 핫스팟이 인터넷에 연결된 상태).",
+                parent=self.root):
+            return
+        self.log("> " + sshcmd, "cmd")
+        subprocess.Popen(f"cmd /k chcp 65001 >nul & {sshcmd}",
+                         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+
     def _update_picmd(self):
         name = self.live_name.get().strip() or "walk20"
-        self.live_picmd.set(f"python rpi/record_2d.py --name {name} --live")
+        self.live_picmd.set(f"cd ~/{PI_REPO} && source .venv/bin/activate && python rpi/record_2d.py --name {name} --live")
 
     def _copy(self, text):
         self.root.clipboard_clear()
@@ -663,6 +942,7 @@ class App:
         self.log(f"복사했어요: {text}", "ok")
 
     def _live_mode_changed(self):
+        self.live_mode_cache = self.live_mode.get()
         if self.live_mode.get() == "live":
             self.live_rp.grid_remove()
             self.live_pi.grid()
@@ -670,11 +950,14 @@ class App:
             self.live_pi.grid_remove()
             self.live_rp.grid()
         self._set_preview(self.tablive if hasattr(self, "tablive") else None, None, "실시간 지도는 브라우저에 나와요",
-                          "1. [실시간 지도 켜기]\n2. 노트북 브라우저가 열리고, 핸드폰은 아래 주소로 접속\n"
-                          + ("3. 파이에서 위 명령으로 녹화 시작 → 3초 가만히 → 천천히 걷기\n"
-                             "4. 다 걸었으면 파이에서 Ctrl + C, 여기서 [끄기]\n\n"
-                             "와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요. 노트북도 받은 값을 "
-                             "data/live_시분초.csv 로 예비 저장해요 (2D 지도 탭에서 바로 쓸 수 있어요)."
+                          ("1. 파이 전원 켜기 → '● 파이 연결됨' 확인\n"
+                           "2. [● 녹화 시작] → 노트북 브라우저가 열리고, 핸드폰은 아래 주소로 접속\n"
+                           "3. 3초 가만히 → 천천히 걷기\n"
+                           "4. 다 걸었으면 [■ 녹화 끝] → 녹화 파일이 data/ 로 들어와요\n\n"
+                             if self.live_mode.get() == "live" else
+                           "1. [실시간 지도 켜기]\n2. 노트북 브라우저가 열리고, 핸드폰은 아래 주소로 접속\n")
+                          + ("와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요. 노트북도 받은 값을 "
+                             "data/live_시분초.csv 로 예비 저장해요."
                              if self.live_mode.get() == "live" else
                              "3. 녹화가 실제 속도로 다시 재생되며 지도가 그려져요 (장비에 문제가 있을 때 시연용)"))
 
@@ -1188,7 +1471,9 @@ class App:
         try:
             while True:
                 item = self.q.get_nowait()
-                if item[0] == "live":
+                if item[0] == "ui":
+                    item[1](item[2])
+                elif item[0] == "live":
                     self._live_line(item[1])
                 elif item[0] == "live_end":
                     self._live_end(item[1])
@@ -1260,7 +1545,8 @@ class App:
         tl = s.get("live") or {}
         if tl.get("mode") in ("live", "replay"):
             self.live_mode.set(tl["mode"])
-        for key, var in (("name", self.live_name), ("file", self.live_file), ("speed", self.live_speed)):
+        for key, var in (("name", self.live_name), ("file", self.live_file), ("speed", self.live_speed),
+                         ("pi_host", self.pi_host), ("pi_user", self.pi_user)):
             if tl.get(key):
                 var.set(tl[key])
         self.live_loop.set(tl.get("loop", True))
@@ -1298,6 +1584,7 @@ class App:
         s["geometry"] = self.root.geometry()
         s["live"] = {"mode": self.live_mode.get(), "name": self.live_name.get(), "file": self.live_file.get(),
                      "speed": self.live_speed.get(), "loop": self.live_loop.get(),
+                     "pi_host": self.pi_host.get(), "pi_user": self.pi_user.get(),
                      "blind": [v.get() for v in self.live_blind]}
         if self.form2d_main is not None:
             s["2d"] = {"file": self.file2d.get(), "main": self.form2d_main.values(),
@@ -1314,6 +1601,18 @@ class App:
             pass
 
     def on_close(self):
+        if self.pi_recording and self.pi_ok:
+            ans = messagebox.askyesnocancel("닫기", "파이가 아직 녹화 중이에요.\n녹화를 끝내고 닫을까요?\n\n"
+                                            "(아니요: 녹화는 파이에서 계속돼요. 나중에 GUI를 다시 켜서 [녹화 끝])",
+                                            parent=self.root)
+            if ans is None:
+                return
+            if ans:
+                try:
+                    self._pi_call("POST", "/stop", timeout=25)
+                except Exception:
+                    pass
+        self.closing = True
         self.live_stop(wait=True)
         proc = self.proc
         if proc is not None and proc.poll() is None:  # 실행 중이면 끝내고 닫기
