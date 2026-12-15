@@ -1,0 +1,125 @@
+"""핸드폰에서 측정한 각속도와 가속도를 읽어 저장한다. 폰의 측정 상태는 바꾸지 않는다."""
+
+import csv
+import datetime
+import http.client
+import ipaddress
+import json
+import math
+import time
+from urllib.parse import urlsplit, urlencode
+
+
+def address(raw):
+    raw = raw.strip()
+    url = urlsplit(raw if "://" in raw else "http://" + raw)
+    try:
+        ip = ipaddress.ip_address(url.hostname or "")
+    except ValueError:
+        raise ValueError("폰에 표시된 숫자 주소와 포트 번호를 입력해 주세요.") from None
+    if url.scheme != "http" or not (ip.is_private or ip.is_link_local) or url.username is not None:
+        raise ValueError("폰에 표시된 로컬 HTTP 주소를 입력해 주세요.")
+    if url.path not in ("", "/") or url.query or url.fragment:
+        raise ValueError("폰의 주소와 포트까지만 입력해 주세요.")
+    return str(ip), url.port or 80
+
+
+def get(addr, path):
+    conn = http.client.HTTPConnection(*addr, timeout=3)
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError(f"HTTP {response.status} · 폰에서 원격 접속을 확인해 주세요.")
+        return json.loads(response.read(8000000))
+    finally:
+        conn.close()
+
+
+def channels(config):
+    found = {}
+    for item in config.get("inputs", []):
+        name = item["source"].lower()
+        if "gyro" in name:
+            kind = "gyro"
+        elif "accel" in name:
+            kind = "accel"
+        elif "gravity" in name:
+            kind = "gravity"
+        else:
+            continue
+        out = item["outputs"]
+        if isinstance(out, list):
+            out = {k: v for row in out for k, v in row.items()}
+        if all(k in out for k in "txyz"):
+            found[kind] = [out[k] for k in "txyz"]
+    names = {b["name"] for b in config.get("buffers", [])}
+    for kind, prefix in [("gyro", "gyr"), ("gyro", "gyro"), ("accel", "acc")]:
+        keys = [prefix + k for k in "TXYZ"]
+        if prefix + "_time" in names:
+            keys[0] = prefix + "_time"
+        if set(keys) <= names:
+            found.setdefault(kind, keys)
+    if not found:
+        raise ValueError("폰에서 자이로스코프 또는 LiDAR IMU 실험을 열어 주세요.")
+    return found
+
+
+def record(raw, stop, send, directory):
+    """별도 스레드에서 수신하고 화면 갱신은 send로 요청한다."""
+    addr = address(raw)
+    sensors = channels(get(addr, "/config"))
+    last = {kind: None for kind in sensors}
+    counts = dict.fromkeys(sensors, 0)
+    session = None
+    latest = {}
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / datetime.datetime.now().strftime("phone_%Y%m%d_%H%M%S_%f.csv")
+    with path.open("x", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(
+            ["phone_s", "sensor", "x", "y", "z", "unit", "pc_request_unix_s", "pc_response_unix_s"]
+        )
+        file.flush()
+        send("path", path)
+        while not stop.is_set():
+            # 각 센서의 시간 열을 기준으로 지난 요청 뒤에 생긴 값만 받는다.
+            query = {}
+            for kind, keys in sensors.items():
+                for key in keys:
+                    query[key] = "full" if last[kind] is None else str(last[kind]) + "|" + keys[0]
+            start = time.time()
+            packet = get(addr, "/get?" + urlencode(query))
+            end = time.time()
+            status = packet.get("status", {})
+            if session is not None and status.get("session") != session:
+                raise ValueError("폰 실험이 바뀌었어요. 다시 연결해 주세요.")
+            session = status.get("session")
+            changed = False
+            for kind, keys in sensors.items():
+                cols = [packet["buffer"][key]["buffer"] for key in keys]
+                if len(set(map(len, cols))) != 1:
+                    raise ValueError("센서 축과 시간 개수가 달라요. 실험을 다시 열어 주세요.")
+                unit = "rad/s" if kind == "gyro" else "m/s²"
+                for row in zip(*cols):
+                    if not all(isinstance(v, (float, int)) and math.isfinite(v) for v in row):
+                        continue
+                    t, x, y, z = row
+                    if last[kind] is not None and t <= last[kind]:
+                        continue
+                    writer.writerow([t, kind, x, y, z, unit, start, end])
+                    last[kind] = t
+                    counts[kind] += 1
+                    changed = True
+                    latest[kind] = (
+                        f"{kind}  {t:.2f}초  ·  {counts[kind]}개\nX {x:.3f}   Y {y:.3f}   Z {z:.3f}  {unit}"
+                    )
+            file.flush()
+            if changed:
+                send("values", "\n".join(latest.values()))
+            state = "수신 중 · CSV 저장 중" if changed else "새 값 대기 중 · 폰에서 ▶ 버튼을 확인해 주세요."
+            if status.get("measuring") is False:
+                state = "연결됨 · 폰에서 ▶ 버튼을 눌러 주세요."
+            send("state", state)
+            stop.wait(0.2)
+    return sum(counts.values())

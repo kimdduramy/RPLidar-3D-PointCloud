@@ -4,7 +4,8 @@
   python laptop/gui.py        (또는 저장소 폴더의 run_gui.bat 더블클릭)
 
 하는 일
-  - 계산은 하지 않는다. laptop/slam2d.py, laptop/tilt3d.py, laptop/live2d.py를 "실행만" 한다.
+  - 스마트폰 센서 탭에서 phyphox 측정값을 별도 CSV로 기록한다.
+  - 지도 계산은 하지 않는다. laptop/slam2d.py, laptop/tilt3d.py, laptop/live2d.py를 "실행만" 한다.
   - 실행할 때 로그 첫 줄에 실제 명령어를 찍는다 → GUI 없이도 같은 결과를 낼 수 있음 (보고서에 그대로 옮기기)
   - 옵션 칸은 각 스크립트의 build_parser()를 읽어 자동으로 만든다 (laptop/gui_options.py)
   - 녹화 파일(walk*.csv), data/, recordings/, config.yaml은 지우거나 덮어쓰지 않는다
@@ -37,6 +38,7 @@ import tkinter.font as tkfont
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import phyphox
 import gui_options  # noqa: E402
 
 SETTINGS_PATH = os.path.join(ROOT, "gui_settings.json")
@@ -532,10 +534,12 @@ class App:
         self.logtext.tag_configure("err", foreground=ERR_FG)
         self.logtext.tag_configure("ok", foreground="#1b7a1b")
 
+        self.phone_state = tk.StringVar(value="센서 연결 전")
         self.tablive = self._tab_live()
         self.tab2d = self._tab_2d()
         self.tab3d = self._tab_3d()
         self.tabres = self._tab_results()
+        self.tabphone = self._tab_phone()
         self.nb.bind("<<NotebookTabChanged>>", self._on_tab)
 
     # ------------------------------------------------ 공용: 파일 고르기 줄
@@ -581,6 +585,91 @@ class App:
 
     def _hint(self, parent, text, wrap=540):
         return ttk.Label(parent, text=text, foreground="#666", wraplength=wrap, justify="left")
+
+    # ------------------------------------------------ 스마트폰 센서 탭
+    def _tab_phone(self):
+        sf = ScrollFrame(self.nb)
+        self.nb.add(sf, text="스마트폰 센서")
+        self.phone_stop = None
+        self.phone_dir = Path(ROOT) / "data" / "phone"
+        self.phone_addr = tk.StringVar(value=self.settings.get("phone_address", ""))
+        self.phone_path = tk.StringVar()
+        self.phone_values = tk.StringVar()
+        c = self._card(sf.inner, "①  phyphox 원격 접속")
+        c.pack(fill="x", pady=(0, 8))
+        self._hint(c, "폰을 노트북 핫스팟에 연결하고 phyphox에서 새 실험을 열어요.\n"
+                   "원격 접속을 켜고 폰에 뜬 주소를 포트 번호까지 입력해요.", 445).pack(anchor="w")
+        self.phone_entry = ttk.Entry(c, textvariable=self.phone_addr, width=32)
+        self.phone_entry.pack(anchor="w", fill="x", pady=6)
+        bar = ttk.Frame(c)
+        bar.pack(anchor="w")
+        self.phone_start_btn = ttk.Button(bar, text="연결 및 저장 시작", command=self._phone_start)
+        self.phone_start_btn.pack(side="left")
+        self.phone_end_btn = ttk.Button(bar, text="센서 저장 끝", command=self._phone_end, state="disabled")
+        self.phone_end_btn.pack(side="left", padx=8)
+        c = self._card(sf.inner, "②  센서 수신 확인")
+        c.pack(fill="x")
+        ttk.Label(c, textvariable=self.phone_state, wraplength=420, font=self.bold_font).pack(anchor="w")
+        ttk.Label(c, textvariable=self.phone_values, justify="left").pack(anchor="w", pady=5)
+        ttk.Label(c, textvariable=self.phone_path, wraplength=420).pack(anchor="w")
+        self.phone_folder_btn = ttk.Button(c, text="저장 폴더 열기", command=lambda: open_path(str(self.phone_dir)),
+                                           state="normal" if self.phone_dir.is_dir() else "disabled")
+        self.phone_folder_btn.pack(anchor="w", pady=4)
+        self._hint(c, "탭을 바꿔도 수신해요. 라이다 녹화와 센서 저장은 각각 끝내 주세요.", 445).pack(anchor="w")
+        self._set_preview(sf, None, "핸드폰 센서 기록",
+                          "처음에는 phyphox의 자이로스코프 실험으로 확인해요. 두 센서를 같이 쓰려면 "
+                          "docs/LiDAR.phyphox를 폰에서 열어요.\n\n"
+                          "연결 후 폰에서 ▶를 누르고 숫자가 바뀌는지 확인하세요. "
+                          "라이다는 [실시간 지도]에서 녹화해요.\n\n"
+                          "gyro는 각속도, accel은 가속도예요. 이 파일은 3D 기울기 입력용이 아니에요.\n\n"
+                          "끝나면 폰에서 측정과 원격 접속을 꺼 주세요.")
+        return sf
+
+    def _phone_start(self):
+        raw = self.phone_addr.get().strip()
+        stop = threading.Event()
+        self.phone_stop = stop
+        self.phone_start_btn.configure(state="disabled")
+        self.phone_entry.configure(state="disabled")
+        self.phone_end_btn.configure(state="normal")
+        self.phone_values.set("")
+        self.phone_path.set("")
+        self.phone_state.set("연결 중…")
+
+        def send(key, value):
+            self.q.put(("ui", self._phone_event, (key, value)))
+
+        self._bg(lambda: phyphox.record(raw, stop, send, self.phone_dir), self._phone_done)
+
+    def _phone_event(self, event):
+        key, value = event
+        if key == "path":
+            self.settings["phone_address"] = self.phone_addr.get().strip()
+            self.phone_path.set(rel(str(value)))
+            self.phone_folder_btn.configure(state="normal")
+            self.log(f"[스마트폰] 파일 열기 · {self.phone_path.get()}")
+        elif key == "values":
+            self.phone_values.set(value)
+        elif not self.phone_stop.is_set():
+            self.phone_state.set(value)
+
+    def _phone_end(self):
+        self.phone_stop.set()
+        self.phone_state.set("저장 마치는 중…")
+        self.phone_end_btn.configure(state="disabled")
+
+    def _phone_done(self, result):
+        self.phone_stop = None
+        self.phone_entry.configure(state="normal")
+        self.phone_start_btn.configure(state="normal")
+        self.phone_end_btn.configure(state="disabled")
+        if isinstance(result, Exception):
+            self.phone_state.set("수신 중단 · 폰 주소와 원격 접속을 확인해 주세요.")
+            self.log(f"[스마트폰] {result}", "err")
+        else:
+            msg = f"저장 완료 · 센서 값 {result}개" if result else "저장 종료 · 받은 값이 없어요."
+            self.phone_state.set(msg)
+            self.log(f"[스마트폰] {msg} {self.phone_path.get()}")
 
     def _tab_live(self):
         sf = ScrollFrame(self.nb)
@@ -637,6 +726,11 @@ class App:
         self.pi_state.grid(row=2, column=0, sticky="w")
         self._hint(c2, "녹화 시작 → 3초 가만히 → 천천히 걷기 (머리 위, 수평으로). "
                    "실시간 지도와 브라우저는 저절로 켜져요.").grid(row=3, column=0, sticky="w")
+
+        phone = ttk.Frame(c2)
+        phone.grid(row=4, column=0, sticky="w", pady=(4, 0))
+        ttk.Button(phone, text="스마트폰 센서", command=lambda: self.nb.select(self.tabphone)).pack(side="left")
+        ttk.Label(phone, textvariable=self.phone_state, wraplength=290).pack(side="left", padx=6)
 
         c3 = self._card(self.live_pi, "③  녹화 파일")
         c3.grid(row=2, column=0, sticky="we", pady=(0, 8))
@@ -1652,6 +1746,9 @@ class App:
     def on_update(self):
         if self.busy:
             return
+        if self.phone_stop is not None:
+            messagebox.showinfo("업데이트", "[스마트폰 센서]에서 센서 저장을 먼저 끝내 주세요.", parent=self.root)
+            return
         use_git = os.path.isdir(os.path.join(ROOT, ".git")) and shutil.which("git")
         how = "git pull로" if use_git else "깃허브 ZIP을 받아서"
         if not messagebox.askyesno(
@@ -1757,6 +1854,8 @@ class App:
                     self._pi_call("POST", "/stop", timeout=25)
                 except Exception:
                     pass
+        if self.phone_stop is not None:
+            self.phone_stop.set()
         self.closing = True
         self.live_stop(wait=True)
         proc = self.proc
