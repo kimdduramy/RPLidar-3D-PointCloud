@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>청미프 실시간 지도</title>
+<style>
+  :root { --ok: #1a9e55; --warn: #d99a00; --bad: #d63b3b; --ink: #1d2330; --sub: #5c6578; --line: #e3e6ec; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif; color: var(--ink); background: #f6f7f9; overflow: hidden; }
+  #wrap { display: flex; flex-direction: column; height: 100%; }
+  #bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; background: #fff; border-bottom: 1px solid var(--line); font-size: 15px; }
+  #dot { width: 14px; height: 14px; border-radius: 50%; background: #aaa; flex: none; }
+  #status { font-weight: 700; }
+  .stat { color: var(--sub); white-space: nowrap; }
+  .stat b { color: var(--ink); }
+  #main { position: relative; flex: 1; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #tools { position: absolute; right: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+  #tools button { min-width: 48px; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 15px; color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  #tools button.on { background: var(--ink); color: #fff; }
+  #legend { position: absolute; left: 10px; bottom: 10px; background: rgba(255,255,255,.9); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13px; color: var(--sub); line-height: 1.6; }
+  #legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; vertical-align: middle; border-radius: 2px; }
+  #warn { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: 92%; padding: 12px 18px; border-radius: 12px; background: var(--bad); color: #fff; font-size: 18px; font-weight: 700; text-align: center; display: none; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+  #title { position: absolute; left: 10px; top: 10px; font-size: 13px; color: var(--sub); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar">
+    <span id="dot"></span><span id="status">연결 중…</span>
+    <span class="stat">시간 <b id="t">-</b></span>
+    <span class="stat">일치율 <b id="score">-</b></span>
+    <span class="stat">위치 놓친 바퀴 <b id="lost">-</b></span>
+    <span class="stat">지도 점 <b id="npts">-</b></span>
+  </div>
+  <div id="main">
+    <canvas id="cv"></canvas>
+    <div id="title"></div>
+    <div id="warn"></div>
+    <div id="legend">
+      <div><i style="background:#1d2330"></i>벽 (라이다가 찍은 점)</div>
+      <div><i style="background:#2f6fde"></i>걸어간 길 · <i style="background:#d63b3b"></i>지금 위치</div>
+      <div>격자 한 칸 = 1 m</div>
+    </div>
+    <div id="tools">
+      <button id="bFollow">따라가기</button>
+      <button id="bIn">＋</button>
+      <button id="bOut">－</button>
+      <button id="bReset">처음부터</button>
+    </div>
+  </div>
+</div>
+<script>
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+let sid = 0, mapPts = [], traj = [], last = null;
+let follow = false, zoom = 1, failSince = null, center = null, scaleNow = null;
+
+function resize() {
+  const r = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * r; cv.height = cv.clientHeight * r;
+  ctx.setTransform(r, 0, 0, r, 0, 0);
+  draw();
+}
+window.addEventListener("resize", resize);
+
+// 보기 위치: 전체 보기는 지도 전체가 들어오게, 따라가기는 지금 위치가 가운데
+function view(W, H) {
+  let cx = 0, cy = 0, s = 40;
+  const pts = mapPts.length ? mapPts : traj;
+  if (follow && last && last.pose) {
+    cx = last.pose[0] * 100; cy = last.pose[1] * 100; s = 60;
+  } else if (pts.length) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const p of pts) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+    for (const p of traj) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+    cx = (x0 + x1) / 2; cy = (y0 + y1) / 2;
+    s = Math.min(W / Math.max(x1 - x0 + 100, 300), H / Math.max(y1 - y0 + 100, 300)) * 100;
+  }
+  s *= zoom;
+  // 화면이 갑자기 튀지 않게 부드럽게 따라감
+  if (center === null) { center = [cx, cy]; scaleNow = s; }
+  center = [center[0] + (cx - center[0]) * 0.35, center[1] + (cy - center[1]) * 0.35];
+  scaleNow = scaleNow + (s - scaleNow) * 0.35;
+  return { cx: center[0], cy: center[1], s: scaleNow / 100 }; // s: 화면 px / cm
+}
+
+function draw() {
+  const W = cv.clientWidth, H = cv.clientHeight;
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
+  const v = view(W, H);
+  const X = x => W / 2 + (x - v.cx) * v.s, Y = y => H / 2 - (y - v.cy) * v.s;
+
+  // 1 m 격자
+  ctx.strokeStyle = "#eef0f4"; ctx.lineWidth = 1; ctx.beginPath();
+  const step = 100, gx0 = Math.floor((v.cx - W / 2 / v.s) / step) * step, gy0 = Math.floor((v.cy - H / 2 / v.s) / step) * step;
+  if (v.s * step > 6) {
+    for (let x = gx0; x < v.cx + W / 2 / v.s; x += step) { ctx.moveTo(X(x), 0); ctx.lineTo(X(x), H); }
+    for (let y = gy0; y < v.cy + H / 2 / v.s; y += step) { ctx.moveTo(0, Y(y)); ctx.lineTo(W, Y(y)); }
+  }
+  ctx.stroke();
+
+  // 벽 점
+  ctx.fillStyle = "#1d2330";
+  const r = Math.max(1.5, Math.min(3, v.s * 4));
+  for (const p of mapPts) ctx.fillRect(X(p[0]) - r / 2, Y(p[1]) - r / 2, r, r);
+
+  // 걸어간 길 (위치 놓친 곳은 빨강)
+  if (traj.length > 1) {
+    ctx.lineWidth = 2.5; ctx.lineJoin = "round";
+    for (let i = 1; i < traj.length; i++) {
+      ctx.strokeStyle = traj[i][2] ? "#d63b3b" : "#2f6fde";
+      ctx.beginPath(); ctx.moveTo(X(traj[i - 1][0]), Y(traj[i - 1][1])); ctx.lineTo(X(traj[i][0]), Y(traj[i][1])); ctx.stroke();
+    }
+  }
+  if (traj.length) {  // 출발점
+    ctx.fillStyle = "#1a9e55"; ctx.beginPath(); ctx.arc(X(traj[0][0]), Y(traj[0][1]), 7, 0, 7); ctx.fill();
+  }
+  // 지금 위치와 라이다 0° 방향
+  if (last && last.pose) {
+    const [px, py, yaw] = last.pose, a = yaw * Math.PI / 180;
+    ctx.save(); ctx.translate(X(px * 100), Y(py * 100)); ctx.rotate(-a);
+    ctx.fillStyle = "#d63b3b"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(-10, 11); ctx.lineTo(-5, 0); ctx.lineTo(-10, -11); ctx.closePath();
+    ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+}
+
+function fmtTime(t) { const m = Math.floor(t / 60), s = Math.floor(t % 60); return m ? `${m}분 ${s}초` : `${s}초`; }
+
+function setStatus(color, text) {
+  document.getElementById("dot").style.background = color;
+  document.getElementById("status").textContent = text;
+}
+
+function update(st) {
+  if (st.sid !== sid) { sid = st.sid; mapPts = []; traj = []; center = null; }
+  if (st.map0 === mapPts.length) mapPts = mapPts.concat(st.map); else mapPts = [];
+  if (st.traj0 === traj.length) traj = traj.concat(st.traj); else traj = [];
+  last = st;
+  document.getElementById("t").textContent = st.pose ? fmtTime(st.t) : "-";
+  document.getElementById("score").textContent = st.score == null ? "-" : Math.round(st.score * 100) + "%";
+  document.getElementById("lost").textContent = st.n_lost + "개";
+  document.getElementById("npts").textContent = st.n_map + "개";
+  document.getElementById("title").textContent =
+    st.source === "replay" ? `녹화 재생: ${st.replay_name}` : "실시간 (파이에서 받는 중)";
+
+  const warn = document.getElementById("warn");
+  if (st.rx_age == null) {
+    setStatus("#aaa", st.source === "replay" ? "재생 준비 중" : "라이다 기다리는 중 — 파이에서 --live로 녹화를 시작하세요");
+    warn.style.display = "none";
+  } else if (st.rx_age > 2) {
+    setStatus("#aaa", st.source === "replay" ? "재생 끝" : "측정값이 안 와요 — 파이 녹화가 멈췄거나 와이파이가 끊김");
+    warn.style.display = "none";
+  } else {
+    if (st.lost_run >= 10) {
+      setStatus("var(--bad)", "위치를 놓침");
+      warn.textContent = "위치를 놓쳤어요 — 왔던 길로 천천히 돌아가 보세요";
+      warn.style.display = "block";
+    } else {
+      warn.style.display = "none";
+      if (st.score >= 0.7) setStatus("var(--ok)", "지도 그리는 중");
+      else if (st.score >= 0.35) setStatus("var(--warn)", "조금 불안해요 — 천천히");
+      else setStatus("var(--bad)", "잘 안 맞아요 — 천천히");
+    }
+  }
+}
+
+async function poll() {
+  try {
+    const res = await fetch(`/state.json?sid=${sid}&m=${mapPts.length}&p=${traj.length}`, { cache: "no-store" });
+    update(await res.json());
+    failSince = null;
+  } catch (e) {
+    if (failSince === null) failSince = Date.now();
+    if (Date.now() - failSince > 2000) {
+      setStatus("#aaa", "노트북과 연결 끊김 — 녹화는 파이에서 계속 중");
+    }
+  }
+  setTimeout(poll, 500);
+}
+
+function frame() { draw(); requestAnimationFrame(frame); }
+
+document.getElementById("bFollow").onclick = e => { follow = !follow; zoom = 1; e.target.classList.toggle("on", follow); };
+document.getElementById("bIn").onclick = () => { zoom *= 1.4; };
+document.getElementById("bOut").onclick = () => { zoom /= 1.4; };
+document.getElementById("bReset").onclick = async () => {
+  if (!confirm("지도를 지우고 처음부터 다시 그릴까요?\n(파이 녹화 파일은 그대로 저장돼요)")) return;
+  await fetch("/reset", { method: "POST" });
+};
+cv.addEventListener("wheel", e => { e.preventDefault(); zoom *= e.deltaY < 0 ? 1.15 : 1 / 1.15; }, { passive: false });
+
+resize(); poll(); frame();
+</script>
+</body>
+</html>

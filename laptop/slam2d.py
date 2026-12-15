@@ -156,31 +156,47 @@ def icp(src, m, init, iters=25, thr0=0.6, thr1=0.12):
 
 
 # ---------------------------------------------------------------- SLAM
-def run_slam(scans, a, info=None):
-    """info에 리스트를 넘기면 바퀴마다 {'retry': 다시 시도했는지}를 추가 (laptop/quality.py가 씀)"""
-    poses, scores, times = [], [], []
-    map_pts, m = None, None
-    last_key = None
-    n_lost = 0
+class LiveSLAM:
+    """한 바퀴씩 넣으면 위치와 지도가 갱신되는 SLAM (실시간용, laptop/live2d.py가 씀)
 
-    vel = np.zeros(3)  # 최근 1초당 움직임 (x, y, yaw)
-    last_t = None
+    slam = LiveSLAM(a)
+    slam.step(t, th, d)   # → (위치, 일치율). 점이 너무 적은 바퀴는 None
+    slam.map_pts          # 지금까지 지도 점. 새 점은 항상 뒤에 붙음 (앞쪽 점은 안 바뀜)
+    """
 
-    for i, (t, th, d) in enumerate(scans):
+    def __init__(self, a):
+        self.a = a
+        self.poses, self.scores, self.times = [], [], []
+        self.info = None          # 리스트를 넣으면 바퀴마다 {'retry': ...} 추가 (quality.py)
+        self.map_pts, self.m = None, None
+        self.last_key = None
+        self.n_lost = 0
+        self.vel = np.zeros(3)    # 최근 1초당 움직임 (x, y, yaw)
+        self.last_t = None
+        self.t_start = None
+        self.n_in = 0             # 지금까지 들어온 바퀴 수
+
+    def step(self, t, th, d, i=None):
+        a = self.a
+        if i is None:
+            i = self.n_in
+        self.n_in += 1
+        poses, vel = self.poses, self.vel
         retry = False
-        if map_pts is None:  # 첫 바퀴 = 지도의 시작
+        if self.map_pts is None:  # 첫 바퀴 = 지도의 시작
             pts = scan_to_points(th, d, a)
-            t_start = t
+            self.t_start = t
             if len(pts) < 30:
-                continue  # 점이 너무 적은 바퀴는 건너뜀
+                return None  # 점이 너무 적은 바퀴는 건너뜀
             pose, score = np.zeros(3), 1.0
         else:
-            dt = float(np.clip(t - last_t, 0.05, 1.0))
+            m = self.m
+            dt = float(np.clip(t - self.last_t, 0.05, 1.0))
             c, sn = np.cos(poses[-1][2]), np.sin(poses[-1][2])
             v_local = (c * vel[0] + sn * vel[1], -sn * vel[0] + c * vel[1])
             pts = scan_to_points(th, d, a, v_local, vel[2], dt)
             if len(pts) < 30:
-                continue
+                return None
             max_step = a.max_speed * dt * 1.5          # 사람이 이 시간 동안 움직일 수 있는 최대 거리
             max_turn = np.radians(a.max_turn) * dt * 1.5
 
@@ -208,7 +224,7 @@ def run_slam(scans, a, info=None):
                         break
                 pose, score = best if best else (guess, 0.0)  # 다 이상하면 예측 위치 사용 (지도에는 안 넣음)
             if score < a.lost_score:
-                n_lost += 1
+                self.n_lost += 1
 
             # 속도 갱신 (튀는 값에 휘둘리지 않게 천천히 반영)
             step = pose - poses[-1]
@@ -216,30 +232,40 @@ def run_slam(scans, a, info=None):
             vel = 0.5 * vel + 0.5 * step / dt
             if score < a.lost_score:
                 vel *= 0.5  # 위치를 놓쳤으면 "계속 같은 속도로 간다"는 예측을 줄여서 엉뚱하게 멀리 미끄러지지 않게
-        last_t = t
+            self.vel = vel
+        self.last_t = t
 
         poses.append(pose)
-        scores.append(score)
-        times.append((i, t))
-        if info is not None:
-            info.append({"retry": retry})
+        self.scores.append(score)
+        self.times.append((i, t))
+        if self.info is not None:
+            self.info.append({"retry": retry})
 
         # 충분히 움직였고 잘 맞은 바퀴만 지도에 추가
         # 처음 몇 초(가만히 서 있는 동안)는 잘 맞은 바퀴를 모두 지도에 넣어 촘촘하게 시작
-        moved = last_key is None or t - t_start <= a.init_sec or (np.hypot(*(pose[:2] - last_key[:2])) > a.key_dist
+        last_key = self.last_key
+        moved = last_key is None or t - self.t_start <= a.init_sec or (np.hypot(*(pose[:2] - last_key[:2])) > a.key_dist
                                      or abs(wrap(pose[2] - last_key[2])) > np.radians(a.key_deg))
         turning = abs(vel[2]) > np.radians(a.map_turn)  # 빨리 도는 중인 바퀴는 잔상이 생겨서 지도에 안 넣음
         if moved and score >= a.key_score and not turning:
             new = transform(pts, pose)
-            map_pts = voxel(new, a.voxel) if map_pts is None else add_to_map(map_pts, new, a.voxel)
-            tree = cKDTree(map_pts)
-            m = (tree, map_pts, map_normals(map_pts, tree))
-            last_key = pose
+            self.map_pts = voxel(new, a.voxel) if self.map_pts is None else add_to_map(self.map_pts, new, a.voxel)
+            tree = cKDTree(self.map_pts)
+            self.m = (tree, self.map_pts, map_normals(self.map_pts, tree))
+            self.last_key = pose
+        return pose, score
 
-        if (i + 1) % 200 == 0:
+
+def run_slam(scans, a, info=None):
+    """녹화 전체를 한 번에 계산. info에 리스트를 넘기면 바퀴마다 {'retry': 다시 시도했는지}를 추가 (laptop/quality.py가 씀)"""
+    slam = LiveSLAM(a)
+    slam.info = info
+    for i, (t, th, d) in enumerate(scans):
+        out = slam.step(t, th, d, i)
+        if out is not None and (i + 1) % 200 == 0:
+            pose, score = out
             print(f"  {i + 1}/{len(scans)}바퀴 | 위치 ({pose[0]:.2f}, {pose[1]:.2f}) m | 일치율 {score * 100:.0f}%")
-
-    return np.array(poses), np.array(scores), times, map_pts, n_lost
+    return np.array(slam.poses), np.array(slam.scores), slam.times, slam.map_pts, slam.n_lost
 
 
 # ---------------------------------------------------------------- 지도 청소
