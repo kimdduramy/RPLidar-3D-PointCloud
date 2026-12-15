@@ -1,7 +1,10 @@
 """
-2D 지도(경로) + 높이 + 기울기 → 3D 포인트클라우드와 돌려 보는 3D 뷰어 (노트북)
+기울인 녹화 + 스마트폰 센서 또는 기존 2D 경로 → 3D 포인트클라우드와 돌려 보는 3D 뷰어 (노트북)
 
-  # 기본: 기울인 녹화 + 같은 코스를 수평으로 걸은 녹화의 경로
+  # 한 번 걸어서 3D 만들고 보정 전후 함께 보기
+  python laptop/tilt3d.py data/walk01.csv --imu data/phone/phone_test.csv --height 1.7 --compare
+
+  # 기존 방식: 기울인 녹화 + 같은 코스를 수평으로 걸은 녹화의 경로
   python laptop/tilt3d.py data/walk11.csv --poses data/walk10_traj.csv --height 2.0 --tilt 34
 
   # 기울기를 모르면: 높이만 주면 "앞쪽 빔이 닿은 곳 = 바닥"으로 기울기를 계산
@@ -28,6 +31,7 @@
   지도 +x = 수평 녹화를 시작할 때 라이다 0° 방향
 """
 import argparse
+import copy
 import base64
 import os
 import sys
@@ -37,6 +41,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import imu
+import map_compare
+import single3d
 from slam2d import load_walk  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -173,10 +179,11 @@ def write_png(path, P, poses, title):
 
 def build_parser():
     """명령어 옵션 목록. GUI(laptop/gui.py)도 이 함수로 입력칸을 만든다."""
-    ap = argparse.ArgumentParser(description="2D 지도 + 높이 + 기울기 → 3D")
+    ap = argparse.ArgumentParser(description="기울인 녹화 + 스마트폰 센서 또는 기존 2D 경로 → 3D")
     ap.add_argument("file", help="기울여서 녹화한 walk CSV")
     imu.options(ap)
-    ap.add_argument("--poses", required=True, help="위치(경로) 파일: slam2d.py가 만든 *_traj.csv")
+    ap.add_argument("--poses", help="기존 경로를 빌릴 때만 사용. 생략하면 --imu와 기울인 녹화에서 경로 추정")
+    ap.add_argument("--compare", action="store_true", help="보정 전후를 한 화면에 표시")
     ap.add_argument("--map", help="바닥에 깔 2D 지도 (기본: --poses 옆의 *_map.csv)")
     ap.add_argument("--height", type=float, default=2.0, help="바닥에서 라이다까지 높이(m)")
     ap.add_argument("--tilt", default="auto", help="숙인 각도(°). auto = 앞쪽 빔이 바닥에 닿았다고 보고 계산")
@@ -200,9 +207,18 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
 
     scans = load_walk(a.file)
-    poses = np.loadtxt(a.poses, delimiter=",", skiprows=1, ndmin=2)
-    map_path = a.map or a.poses.replace("_traj.csv", "_map.csv")
-    map_xy = np.loadtxt(map_path, delimiter=",", skiprows=1, ndmin=2) if os.path.exists(map_path) else None
+    single = not a.poses
+    if (single or a.compare) and not a.imu:
+        sys.exit("동시에 기록한 LiDAR IMU 센서 파일이 필요해요. 기존 방법은 --poses로 경로를 지정하세요.")
+    map_xy = None
+    if single:
+        a.align = "time"
+        if a.map:
+            sys.exit("한 번 걷기에서는 고급 옵션의 2D 지도 파일을 비워 주세요.")
+    else:
+        poses = np.loadtxt(a.poses, delimiter=",", skiprows=1, ndmin=2)
+        map_path = a.map or a.poses.replace("_traj.csv", "_map.csv")
+        map_xy = np.loadtxt(map_path, delimiter=",", skiprows=1, ndmin=2) if os.path.exists(map_path) else None
 
     # 기울기
     r_down = floor_distance(scans, a.down, a.min_range)
@@ -247,21 +263,62 @@ def main(argv=None):
         print(f"  ⚠ 이 높이·기울기라면 숙인 쪽 빔이 바닥까지 {a.height / np.sin(np.radians(tilt_mid)):.1f}m여야 하는데"
               f" 실제는 {r_down:.1f}m — 값이나 --down 방향을 확인하세요")
 
-    P = build_cloud(scans, poses, a, tilt_of)
+    stem = os.path.splitext(a.file)[0]
+    if single:
+        try:
+            P, poses = single3d.track(scans, a, a.motion, None)
+        except ValueError as exc:
+            sys.exit(f"한 번 걷기 경로 추정 중단 · {exc}")
+        traj = stem + "_single_traj.csv"
+        np.savetxt(traj, poses, delimiter=",", header="scan,t_s,x_m,y_m,yaw_deg,score,height_m",
+                   comments="", fmt=["%d", "%.3f", "%.4f", "%.4f", "%.2f", "%.3f", "%.3f"])
+        lost = np.sum(poses[:, 5] == 0)
+        print(f"한 번 걷기 · 경로 {traj} · 시작-끝 거리 {np.linalg.norm(poses[-1, 2:4]):.2f} m")
+        if lost:
+            print(f"  ⚠ 추적 실패 {lost}/{len(scans)}바퀴는 점을 쌓지 않았어요.")
+    else:
+        P = build_cloud(scans, poses, a, tilt_of)
     print(f"3D 점 {len(P):,}개 | 높이 {np.percentile(P[:, 2], 2):.2f} ~ {np.percentile(P[:, 2], 98):.2f} m")
 
     name = os.path.splitext(os.path.basename(a.file))[0]
-    base = os.path.splitext(a.file)[0] + ("_imu" if a.imu else "") + "_3d"
-    src = os.path.basename(a.poses)
+    base = stem + ("_single" if single else "_imu" if a.imu else "") + "_3d"
+    src = "같은 녹화에서 추정한 경로" if single else os.path.basename(a.poses)
     write_ply(base + ".ply", P)
-    write_png(base + ".png", P, poses, f"{name} | height {a.height} m, tilt {tilt_mid:.0f}° | poses: {src}")
+    write_png(base + ".png", P, poses, f"{name} | height {a.height} m, tilt {tilt_mid:.0f}° | poses: {'single pass' if single else src}")
     write_viewer(base + ".html", P, poses[:, 2:4], map_xy,
                  title=f"{name} 3D 스캔",
-                 desc=f"높이 {a.height}m에서 {tilt_txt}로 숙여 찍은 단면을 {src}의 경로에 맞춰 쌓았어요. 색은 높이예요.",
+                 desc=f"높이 {a.height}m에서 {tilt_txt}로 숙여 찍은 단면을 {src}에 맞춰 쌓았어요. 색은 높이예요.",
                  note=("\"위에서 자르기\"를 내리면 천장이 사라지고 안쪽이 보여요. "
                        + ("위치를 다른 녹화에서 시간 비율로 빌려 와서 벽이 조금 번져 보일 수 있어요."
                           if a.align == "stretch" else "")))
     print(f"저장: {base}.html (브라우저로 열기), {base}.ply, {base}.png")
+
+    if a.compare:
+        # 대조군에는 폰의 기울기나 회전량을 주지 않는다.
+        if a.tilt != "auto":
+            fixed = float(a.tilt)
+        else:
+            fixed = np.degrees(np.arcsin(np.clip(a.height / r_down, 0.05, 1.0)))
+        try:
+            if not np.isfinite(fixed) or not 0 < fixed < 90:
+                raise ValueError("바닥에서 고정 기울기를 추정하지 못했어요.")
+            if single:
+                p0, path0 = single3d.track(scans, a, None, np.radians(fixed))
+            else:
+                raw = copy.copy(a)
+                raw.motion = None
+                p0, path0 = build_cloud(scans, poses, raw, lambda t: fixed), poses
+            left = map_compare.panel(p0, path0, single)
+        except ValueError as exc:
+            left = {"error": str(exc)}
+        spread = np.degrees(np.percentile(angles, [5, 95]))
+        delta = map_compare.difference(path0, poses) if single and "error" not in left else ""
+        label = f"고정 기울기 {fixed:.1f}°" if np.isfinite(fixed) and 0 < fixed < 90 else "각도 추정 실패"
+        note = (f"왼쪽은 {label}, 오른쪽은 폰으로 측정한 기울기 "
+                f"{spread[0]:.1f}~{spread[1]:.1f}°(가운데 90%)를 사용했어요. "
+                + ("한 번의 녹화로 각 경로를 독립적으로 추정했어요." if single else
+                   "두 결과에 같은 외부 경로를 사용해 기울기 보정만 비교해요."))
+        map_compare.write(base + "_compare.html", 3, left, map_compare.panel(P, poses, single), note, delta)
 
     if a.show:
         import open3d as o3d

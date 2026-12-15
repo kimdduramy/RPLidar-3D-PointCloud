@@ -23,6 +23,7 @@
   - 사람이 많이 지나가면 그 사람들도 벽처럼 찍힘
 """
 import argparse
+import copy
 import os
 import sys
 
@@ -31,9 +32,10 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 if __package__:
-    from . import imu
+    from . import imu, map_compare
 else:
     import imu
+    import map_compare
 
 
 # ---------------------------------------------------------------- 데이터
@@ -327,6 +329,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description="걸으면서 녹화한 측정값으로 2D 지도 만들기")
     ap.add_argument("file")
     imu.options(ap)
+    ap.add_argument("--compare", action="store_true", help="같은 파일로 스마트폰 보정 전후를 함께 보기")
     ap.add_argument("--start", type=float, help="이 시각(초) 이전 측정은 버림 — 녹화 초반을 빼고 싶을 때")
     ap.add_argument("--end", type=float, help="이 시각(초) 이후 측정은 버림")
     ap.add_argument("--min-range", type=float, default=0.30, help="이보다 가까운 점 무시(m) — 들고 있는 사람 몸")
@@ -354,6 +357,8 @@ def build_parser():
 def main(argv=None):
     a = build_parser().parse_args(argv)
 
+    if a.compare and not a.imu:
+        sys.exit("보정 전후를 비교하려면 스마트폰 기록이 필요해요.")
     scans = load_walk(a.file)
     if a.start is not None or a.end is not None:  # 원하는 시간 구간만 사용
         lo = a.start if a.start is not None else -np.inf
@@ -414,6 +419,19 @@ def main(argv=None):
     fig.colorbar(sc, ax=ax, label="time (s)", shrink=0.7)
     fig.savefig(base + "_map.png", dpi=150, bbox_inches="tight")
     print(f"저장: {base}_map.png, {base}_map.csv, {base}_traj.csv")
+    if a.compare:
+        print("같은 2D 녹화를 스마트폰 없이 다시 계산하는 중…")
+        raw = copy.copy(a)
+        raw.motion = raw.imu = None
+        p0, s0, t0, m0, _ = run_slam(scans, raw)
+        if raw.clean:
+            m0 = clean_map(scans, p0, t0, raw)
+        poses0 = np.column_stack([t0, p0, s0])
+        left = map_compare.panel(m0, poses0, threshold=a.lost_score)
+        right = map_compare.panel(map_pts, traj, threshold=a.lost_score)
+        map_compare.write(base + "_compare.html", 2, left, right,
+                          "같은 녹화와 설정에서 오른쪽에만 스마트폰 회전 보정을 적용했어요.",
+                          map_compare.difference(poses0, traj, a.lost_score))
     if not a.no_show:
         plt.show()
 

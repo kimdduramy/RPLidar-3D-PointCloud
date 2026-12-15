@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>청미프 · 보정 전후</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:1640px;padding:3vh 3vw;background:#f2f5f8;color:#192c41;font:15px/1.55 system-ui,sans-serif;word-break:keep-all}
+header,nav,footer,.stats{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px}
+header{justify-content:space-between}h1{font-size:clamp(21px,2.4vw,32px);margin:0;letter-spacing:-.04em}
+small{font-weight:700;letter-spacing:.08em;color:#007766}
+button,label{font:inherit;cursor:pointer}button{padding:6px 13px;color:inherit;background:white;border:1px solid #ccd7e0;border-radius:8px}
+button:hover{border-color:#006f63}input{accent-color:#007766;vertical-align:middle}main{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:18px 0}
+article{min-width:0;border-radius:14px;background:white;box-shadow:0 2px 6px #1432480b;border:1px solid #dce3e9;overflow:hidden}
+h2{font-size:18px;margin:16px 18px 6px}article+article h2{color:#007766}.stats{margin:0 18px 15px;color:#486076;font-size:14px;font-variant-numeric:tabular-nums}
+canvas{display:block;width:100%;height:clamp(280px,57vh,760px);background:#101e30;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+p{margin:8px 0;color:#516579}footer{font-size:14px}output{font-variant-numeric:tabular-nums}
+@media(max-width:700px){main{gap:6px}h2,.stats{margin:6px;font-size:12px}.stats{display:grid;gap:0}canvas{height:40vh}nav{gap:6px}body{padding:12px 6px}}
+</style>
+<header><div><small>청미프　/　같은 녹화</small><h1 id="title"></h1></div>
+<nav><button id="top">위에서</button><button id="side">옆에서</button><button id="reset">처음 시점</button>
+<label><input type="checkbox" id="route" checked> 경로</label>
+<label id="slice">높이 제한 <input type="range" id="cut" min="0" step=".05"><output></output></label></nav></header>
+<strong id="delta"></strong>
+<main><article><h2>보정 전</h2><div class="stats"></div><canvas></canvas></article>
+<article><h2>스마트폰 보정 후</h2><div class="stats"></div><canvas></canvas></article></main>
+<footer><strong id="help"></strong><span id="legend"></span></footer>
+<p id="note"></p><p>시작·끝 거리는 같은 장소로 돌아왔을 때만 오차로 해석하세요. 일치율은 지도와 점이 겹치는 정도예요. 평균 위치 차이는 두 경로가 달라진 거리예요. 실제 오차가 얼마나 줄었는지는 기준 거리와 대조해 보세요.</p>
+<script>
+const [dim,left,right,note]=__DATA__, three=dim===3, $=s=>document.querySelector(s)
+$('#title').textContent=dim+'D 보정 전후 비교'
+$('#note').textContent=note
+$('#delta').textContent=right.delta||''
+$('#legend').textContent='초록 점은 출발, 빨간 점은 도착'+(three?' · 낮은 점은 파랑, 높은 점은 노랑':'')
+$('#help').textContent=(three?'드래그로 함께 회전 · Shift+드래그로 이동':'드래그로 함께 이동')+' · 휠로 확대'
+for(const id of ['#top','#side','#slice']) $(id).hidden=!three
+const cut=$('#cut'), canvases=[...document.querySelectorAll('canvas')]
+function decode(v){return new Float32Array(Uint8Array.from(atob(v),c=>c.charCodeAt(0)).buffer)}
+let lo=[0,0,0],hi=[0,0,0],az,el,zoom,dx,dy
+const layers=[left,right].map((obj,i)=>{
+ if(obj.error){document.querySelectorAll('.stats')[i].textContent=obj.error;return null}
+ for(const text of obj.stats){const e=document.createElement('span');e.textContent=text;document.querySelectorAll('.stats')[i].append(e)}
+ const p=decode(obj.points),path=decode(obj.path)
+ for(const [arr,n] of [[p,dim],[path,2]])for(let j=0;j<arr.length;j++){let k=j%n;lo[k]=Math.min(lo[k],arr[j]);hi[k]=Math.max(hi[k],arr[j])}
+ return {p,path}
+})
+const mid=hi.map((v,i)=>(v+lo[i])/2), span=Math.max(1,...hi.map((v,i)=>v-lo[i]))
+cut.max=Math.ceil(hi[2]*20)/20
+const colors=Array.from({length:101},(_,i)=>'hsl('+(208-i*1.65)+' 87% 64%)')
+let scheduled=false
+function draw(){
+ scheduled=false
+ $('output').textContent=(+cut.value).toFixed(2)+' m'
+ const scale=Math.min(...canvases.flatMap(c=>[c.clientWidth,c.clientHeight]))*.8*zoom/span
+ const ca=Math.cos(az),sa=Math.sin(az),ce=Math.cos(el),se=Math.sin(el)
+ canvases.forEach((c,i)=>{
+  const dpr=Math.min(devicePixelRatio||1,2),w=c.clientWidth,h=c.clientHeight
+  c.width=w*dpr;c.height=h*dpr
+  const g=c.getContext('2d');g.scale(dpr,dpr)
+  const layer=layers[i]
+  if(!layer){g.fillStyle='white';g.textAlign='center';g.fillText('경로를 구하지 못했어요',w/2,h/2);return}
+  const {p,path}=layer
+  function proj(x,y,z){x-=mid[0];y-=mid[1];return [w/2+dx+scale*(x*ca-y*sa),h/2+dy-scale*((x*sa+y*ca)*se+(z-mid[2])*ce)]}
+  g.globalAlpha=.83;g.fillStyle='#c6e5ff'
+  for(let j=0;j<p.length;j+=dim){
+   const z=three?p[j+2]:0
+   if(three&&z>+cut.value)continue
+   const [u,v]=proj(p[j],p[j+1],z)
+   if(three)g.fillStyle=colors[Math.max(0,Math.min(100,Math.round(z*100/Math.max(1,hi[2]))))]
+   g.fillRect(u,v,three?1.65:2,three?1.65:2)
+  }
+  g.globalAlpha=1
+  if($('#route').checked){
+   g.beginPath();g.lineWidth=2;g.strokeStyle='#ff9655'
+   for(let j=0;j<path.length;j+=2)g.lineTo(...proj(path[j],path[j+1],0))
+   g.stroke()
+   for(const j of [0,path.length-2]){g.beginPath();g.arc(...proj(path[j],path[j+1],0),j?4:6,0,7);g.fillStyle=j?'#ff5454':'#43ed90';g.fill()}
+  }
+  const unit=10**Math.floor(Math.log10(w*.28/scale))
+  g.fillStyle='white';g.fillRect(14,h-17,unit*scale,2);g.fillText(Number(unit.toPrecision(2))+' m',14,h-24)
+ })
+}
+function refresh(){if(!scheduled){scheduled=true;requestAnimationFrame(draw)}}
+function reset(){az=three?-.4:0;el=three ? .65:Math.PI/2;zoom=1;dx=dy=0;cut.value=cut.max;refresh()}
+for(const c of canvases){
+ c.onpointerdown=e=>c.setPointerCapture(e.pointerId)
+ c.onpointermove=e=>{if(!c.hasPointerCapture(e.pointerId))return
+ if(!three||e.shiftKey){dx+=e.movementX;dy+=e.movementY}
+ else{az+=e.movementX*.01;el=Math.max(-1.57,Math.min(1.57,el+e.movementY*.01))}refresh()}
+ c.onwheel=e=>{e.preventDefault();zoom=Math.max(.2,Math.min(40,zoom*Math.exp(-.001*e.deltaY)));refresh()}
+}
+$('#top').onclick=()=>{az=0;el=Math.PI/2;refresh()}
+$('#side').onclick=()=>{az=el=0;refresh()}
+$('#reset').onclick=reset;cut.oninput=refresh;$('#route').onchange=refresh
+window.onresize=refresh;reset()
+</script></html>
