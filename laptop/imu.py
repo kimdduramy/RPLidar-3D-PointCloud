@@ -78,19 +78,62 @@ def unit(v):
     return v / np.linalg.norm(v)
 
 
-def gravity(t, rate, at, acc):
-    """폰 기준 위쪽 벡터. 자이로로 돌리고 중력이 주로 보일 때만 천천히 보정한다."""
-    still = acc[at <= 1.5]
-    v = np.median(still, axis=0)
-    if not 8.5 < np.linalg.norm(v) < 11.1 or v[2] < 1 or np.std(still, axis=0).max() > 0.7:
-        raise ValueError("중력 포함 가속도를 확인하고 화면이 위로 오게 고정한 뒤 처음 3초간 멈춰 주세요.")
+def calibration(t, rate, at=None, acc=None):
+    """첫 1.5초가 흔들렸으면 초반에 실제로 멈춘 구간을 찾는다. 시간축은 바꾸지 않는다."""
+    best = None
+    limit = min(6.0, t[-1])
+    enough = gyro_ok = False
+    for begin in np.arange(0, limit - 1.5 + 1e-6, 0.1):
+        sl = slice(np.searchsorted(t, begin), np.searchsorted(t, begin + 1.5, side="right"))
+        block = rate[sl]
+        if len(block) < 8 or np.ptp(t[sl]) < 1.25:
+            continue
+        enough = True
+        bias = np.median(block, axis=0)
+        speed = np.linalg.norm(bias)
+        noise = np.std(block, axis=0).max()
+        if speed > 0.08 or noise > 0.06:
+            continue
+        gyro_ok = True
+        v = None
+        score = speed / 0.08 + noise / 0.06
+        if acc is not None:
+            a = acc[(at >= begin) & (at <= begin + 1.5)]
+            if len(a) < 8:
+                continue
+            v = np.median(a, axis=0)
+            shake = np.std(a, axis=0).max()
+            if not 8.5 < np.linalg.norm(v) < 11.1 or v[2] < 1 or shake > 0.7:
+                continue
+            score += shake / 0.7
+        if best is None or score < best[0]:
+            best = (score, begin, bias, v)
+        if begin == 0:
+            break  # 처음부터 안정적이면 기존 구간을 사용한다.
+    if best is None:
+        if not enough:
+            raise ValueError("초반 자이로 표본이 부족해요. 폰에서 측정 개수가 늘어나는지 확인하세요.")
+        if gyro_ok:
+            raise ValueError("중력 포함 가속도가 불안정해요. LiDAR IMU 실험과 폰 화면이 위를 향하는지 확인하세요.")
+        raise ValueError(f"처음 {limit:.1f}초에 안정된 자이로 구간이 없어요. 같은 녹화의 폰 파일과 시차를 확인하세요. "
+                         "2D는 스마트폰 보정을 끄고도 만들 수 있어요.")
+    _, begin, bias, v = best
+    print(f"스마트폰 영점 구간 · 라이다 {begin:.1f}~{begin + 1.5:.1f}초")
+    return bias, v, begin
+
+
+def gravity(t, rate, at, acc, initial, begin):
+    """선택한 구간에서 위쪽을 정하고 이전과 이후의 자세를 각각 복원한다."""
     up = np.empty_like(rate)
-    up[0] = unit(v)
+    anchor = int(np.searchsorted(t, begin))
+    up[anchor] = unit(initial)
     obs = np.column_stack([np.interp(t, at, col) for col in acc.T])
-    for i, dt in enumerate(np.diff(t), 1):
-        step = -0.5 * (rate[i - 1] + rate[i]) * dt
+
+    def advance(previous, i):
+        dt = t[i] - t[previous]
+        step = -0.5 * (rate[previous] + rate[i]) * dt
         angle = np.linalg.norm(step)
-        v = up[i - 1]
+        v = up[previous]
         if angle > 1e-10:
             axis = step / angle
             v = (
@@ -99,8 +142,13 @@ def gravity(t, rate, at, acc):
                 + axis * (axis @ v) * (1 - np.cos(angle))
             )
         if abs(np.linalg.norm(obs[i]) - 9.81) < 1.2:
-            v += (1 - np.exp(-dt / 0.8)) * (unit(obs[i]) - v)
+            v += (1 - np.exp(-abs(dt) / 0.8)) * (unit(obs[i]) - v)
         up[i] = unit(v)
+
+    for i in range(anchor - 1, -1, -1):
+        advance(i + 1, i)
+    for i in range(anchor + 1, len(t)):
+        advance(i - 1, i)
     return up
 
 
@@ -113,16 +161,15 @@ class Motion:
         if not np.isfinite(start) or end < 2:
             raise ValueError("시작 시차를 확인하고 처음 3초간 정지한 녹화를 사용하세요.")
         t, rate = series(rows["gyro"], start, end, "자이로")
-        still = rate[t <= 1.5]
-        bias = np.median(still, axis=0)
-        if len(still) < 8 or np.linalg.norm(bias) > 0.08 or np.std(still, axis=0).max() > 0.06:
-            raise ValueError("측정 시작 때 움직였거나 시간이 맞지 않아요. 처음 3초간 멈춰 주세요.")
-        rate -= bias
-        self.t = t
         print(f"스마트폰 시간 맞춤 · 라이다 0초 = 폰 {start:.3f}초 · 자이로 {len(t)}개")
+        at = acc = None
         if tilted or rows["accel"]:
             at, acc = series(rows["accel"], start, end, "가속도")
-            up = gravity(t, rate, at, acc)
+        bias, initial, begin = calibration(t, rate, at, acc)
+        rate -= bias
+        self.t = t
+        if acc is not None:
+            up = gravity(t, rate, at, acc, initial, begin)
             if not tilted and np.median(up[:, 2]) < np.cos(np.deg2rad(15)):
                 raise ValueError("2D에는 화면이 위를 향하도록 수평으로 걸은 파일을 골라 주세요.")
             # 폰 위쪽 짧은 변이 숙이는 쪽. 라이다 좌표의 앞, 왼쪽, 위 = 폰 y, -x, z.
