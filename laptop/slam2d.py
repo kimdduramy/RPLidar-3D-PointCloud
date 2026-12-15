@@ -30,6 +30,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.spatial import cKDTree
 
+if __package__:
+    from . import imu
+else:
+    import imu
+
 
 # ---------------------------------------------------------------- 데이터
 def load_walk(path):
@@ -128,7 +133,7 @@ def map_normals(map_pts, tree, k=8):
     return vec[:, :, 0]  # 가장 덜 퍼진 방향 = 벽에 수직
 
 
-def icp(src, m, init, iters=25, thr0=0.6, thr1=0.12):
+def icp(src, m, init, iters=25, thr0=0.6, thr1=0.12, yaw_prior=None):
     """src(라이다 기준 점)를 지도에 맞추는 위치(x, y, yaw) 찾기. 반환: (위치, 일치율)
 
     점-선 ICP: 점을 "지도 점"이 아니라 "벽 면"에 붙임. 그래서 긴 벽을 따라 움직일 때
@@ -147,7 +152,13 @@ def icp(src, m, init, iters=25, thr0=0.6, thr1=0.12):
         r = np.einsum("ij,ij->i", n, p - q)  # 벽 면까지 거리
         J = np.column_stack([n[:, 0], n[:, 1], n[:, 0] * -(p[:, 1] - pose[1]) + n[:, 1] * (p[:, 0] - pose[0])])
         H = J.T @ J + 0.01 * len(r) * np.eye(3)  # 정보가 없는 방향은 예측값 유지
-        dx, dy, dth = np.linalg.solve(H, -J.T @ r)
+        rhs = -J.T @ r
+        if yaw_prior is not None:
+            # 벽이 적어 회전이 불확실할 때 자이로로 예측한 방향으로 유도한다.
+            weight = 0.25 * len(r)
+            H[2, 2] += weight
+            rhs[2] += weight * wrap(yaw_prior - pose[2])
+        dx, dy, dth = np.linalg.solve(H, rhs)
         pose = np.array([pose[0] + dx, pose[1] + dy, wrap(pose[2] + dth)])
         if k > iters // 2 and np.hypot(dx, dy) < 1e-4 and abs(dth) < 1e-4:
             break
@@ -194,7 +205,12 @@ class LiveSLAM:
             dt = float(np.clip(t - self.last_t, 0.05, 1.0))
             c, sn = np.cos(poses[-1][2]), np.sin(poses[-1][2])
             v_local = (c * vel[0] + sn * vel[1], -sn * vel[0] + c * vel[1])
-            pts = scan_to_points(th, d, a, v_local, vel[2], dt)
+            motion = getattr(a, "motion", None)
+            turn = motion.turn(self.last_t, t) if motion is not None else None
+            if turn is not None and abs(turn) > np.radians(a.max_turn) * dt * 1.5:
+                turn = None  # 튀는 값은 기존 방식으로 처리
+            omega = vel[2] if turn is None else turn / dt
+            pts = scan_to_points(th, d, a, v_local, omega, dt)
             if len(pts) < 30:
                 return None
             max_step = a.max_speed * dt * 1.5          # 사람이 이 시간 동안 움직일 수 있는 최대 거리
@@ -206,7 +222,10 @@ class LiveSLAM:
 
             # 예측: 최근처럼 계속 움직였다고 가정
             guess = poses[-1] + vel * dt
-            pose, score = icp(pts, m, guess)
+            yaw_prior = None
+            if turn is not None:
+                yaw_prior = guess[2] = wrap(poses[-1][2] + turn)
+            pose, score = icp(pts, m, guess, yaw_prior=yaw_prior)
 
             # 잘 안 맞았거나, 사람이 못 낼 속도로 튀었으면 방향을 바꿔 가며 다시 시도
             # (출발점은 항상 "예측 위치" — 직전 위치에서 다시 하면 제자리에 멈춘 답으로 빠지기 쉬움)
@@ -214,7 +233,7 @@ class LiveSLAM:
                 retry = True
                 best, best_val = None, -np.inf
                 for dy in np.radians([0, -10, 10, -20, 20, -35, 35]):
-                    p2, s2 = (pose, score) if dy == 0 else icp(pts, m, guess + (0, 0, dy))
+                    p2, s2 = (pose, score) if dy == 0 else icp(pts, m, guess + (0, 0, dy), yaw_prior=yaw_prior)
                     if not plausible(p2):
                         continue
                     val = s2 - 0.2 * np.hypot(*(p2[:2] - guess[:2]))  # 비슷하면 예측에 가까운 쪽
@@ -278,6 +297,12 @@ def clean_map(scans, poses, times, a, cell=0.05):
         dm = d / 1000.0
         k = (dm >= a.min_range) & (dm <= a.max_range)
         tt = np.radians(th[k])
+        motion = getattr(a, "motion", None)
+        if motion is not None and i:
+            t = scans[i][0]
+            dt = min(t - scans[i - 1][0], 0.25)
+            beam_t = t - dt * (1 - np.flatnonzero(k) / max(len(d), 1))
+            tt += motion.turn(beam_t, t)
         dirs = np.column_stack([np.cos(tt), -np.sin(tt)])
         c, sn = np.cos(pose[2]), np.sin(pose[2])
         dirs = dirs @ np.array([[c, sn], [-sn, c]])
@@ -301,6 +326,7 @@ def build_parser():
     """명령어 옵션 목록. GUI(laptop/gui.py)도 이 함수로 입력칸을 만든다."""
     ap = argparse.ArgumentParser(description="걸으면서 녹화한 측정값으로 2D 지도 만들기")
     ap.add_argument("file")
+    imu.options(ap)
     ap.add_argument("--start", type=float, help="이 시각(초) 이전 측정은 버림 — 녹화 초반을 빼고 싶을 때")
     ap.add_argument("--end", type=float, help="이 시각(초) 이후 측정은 버림")
     ap.add_argument("--min-range", type=float, default=0.30, help="이보다 가까운 점 무시(m) — 들고 있는 사람 몸")
@@ -334,6 +360,11 @@ def main(argv=None):
         hi = a.end if a.end is not None else np.inf
         scans = [s for s in scans if lo <= s[0] <= hi]
         print(f"  {lo}~{hi}초 구간만 사용")
+    if not scans:
+        sys.exit("선택한 시간에 라이다 측정값이 없어요.")
+    if a.imu:
+        a.motion = imu.load(a, scans[-1][0])
+        print("2D 스마트폰 보정 · 회전 예측, 한 바퀴 안의 회전 보정, 지도 맞추기")
     dur = scans[-1][0] - scans[0][0]
     print(f"{a.file}: {len(scans)}바퀴, {dur:.0f}초")
 
@@ -362,7 +393,7 @@ def main(argv=None):
         map_pts = clean_map(scans, poses, times, a)
         print(f"  지도 점 {n0}개 → {len(map_pts)}개")
 
-    base = os.path.splitext(a.file)[0]
+    base = os.path.splitext(a.file)[0] + ("_imu" if a.imu else "")
     np.savetxt(base + "_map.csv", map_pts, delimiter=",", header="x_m,y_m", comments="", fmt="%.3f")
     traj = np.column_stack([[s for s, _ in times], [t for _, t in times],
                             poses[:, 0], poses[:, 1], np.degrees(poses[:, 2]), scores])

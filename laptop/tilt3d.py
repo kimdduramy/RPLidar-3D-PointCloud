@@ -36,6 +36,7 @@ import matplotlib
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import imu
 from slam2d import load_walk  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -84,7 +85,11 @@ def build_cloud(scans, poses, a, tilt_of):
     pyaw = np.unwrap(np.radians(poses[:, 4]))
     t0, t1 = scans[0][0], scans[-1][0]
     out = []
+    motion = getattr(a, "motion", None)
+    previous = t0
     for t, th, d in scans:
+        period = min(t - previous, 0.25)
+        previous = t
         if a.align == "stretch":
             tq = tp[0] + (t - t0) / max(t1 - t0, 1e-6) * (tp[-1] - tp[0])
         else:
@@ -92,13 +97,23 @@ def build_cloud(scans, poses, a, tilt_of):
             if tq < tp[0] or tq > tp[-1]:
                 continue
         x0, y0, yaw = np.interp(tq, tp, px), np.interp(tq, tp, py), np.interp(tq, tp, pyaw)
-        phi = np.radians(tilt_of(t))
+
 
         r = d / 1000.0
         k = (r >= a.min_range) & (r <= a.max_range)
         ang = -np.radians(th[k] - a.down)          # 숙인 방향 기준, 반시계 (A1은 시계방향 각도)
         xl, yl = r[k] * np.cos(ang), r[k] * np.sin(ang)
-        X, Y, Z = xl * np.cos(phi), yl, -xl * np.sin(phi)   # 숙인 방향이 아래로 phi만큼
+        if motion is None:
+            phi = np.radians(tilt_of(t))
+            X, Y, Z = xl * np.cos(phi), yl, -xl * np.sin(phi)
+        else:
+            # 측정 순서로 빔 시각을 근사하고 좌우 기울기와 앞뒤 기울기를 차례로 적용한다.
+            beam_t = t - period * (1 - np.flatnonzero(k) / max(len(d), 1))
+            phi, roll = motion.attitude(beam_t)
+            z = yl * np.sin(roll)
+            X = xl * np.cos(phi) + z * np.sin(phi)
+            Y = yl * np.cos(roll)
+            Z = -xl * np.sin(phi) + z * np.cos(phi)
         h = yaw - np.radians(a.down)
         c, s = np.cos(h), np.sin(h)
         out.append(np.column_stack([x0 + c * X - s * Y, y0 + s * X + c * Y, a.height + Z]))
@@ -160,6 +175,7 @@ def build_parser():
     """명령어 옵션 목록. GUI(laptop/gui.py)도 이 함수로 입력칸을 만든다."""
     ap = argparse.ArgumentParser(description="2D 지도 + 높이 + 기울기 → 3D")
     ap.add_argument("file", help="기울여서 녹화한 walk CSV")
+    imu.options(ap)
     ap.add_argument("--poses", required=True, help="위치(경로) 파일: slam2d.py가 만든 *_traj.csv")
     ap.add_argument("--map", help="바닥에 깔 2D 지도 (기본: --poses 옆의 *_map.csv)")
     ap.add_argument("--height", type=float, default=2.0, help="바닥에서 라이다까지 높이(m)")
@@ -198,7 +214,19 @@ def main(argv=None):
         a.tilt = str(float(np.degrees(np.arcsin(sphi))))
         a.height = round(float(r_down * sphi), 2)
         print(f"천장 {a.ceiling}m 기준: 바닥 {r_down:.2f}m + 천장 {r_up_line:.2f}m → 기울기 {float(a.tilt):.0f}°, 높이 {a.height}m")
-    if a.phone:
+    if a.imu:
+        if a.phone:
+            sys.exit("기존 각도 CSV와 스마트폰 센서 보정 중 하나만 선택하세요.")
+        a.motion = imu.load(a, scans[-1][0], tilted=True)
+        angles, rolls = a.motion.attitude([s[0] for s in scans])
+        tilt_mid = float(np.degrees(np.median(angles)))
+        if not 1 < tilt_mid < 85 or np.median(np.abs(rolls)) > np.radians(30):
+            sys.exit("폰 화면은 위로, 폰 윗변은 숙이는 쪽으로 향하게 고정하세요. 기울기를 확인해 주세요.")
+        if not np.isfinite(a.height) or a.height <= 0:
+            sys.exit("높이를 계산하지 못했어요. 라이다 높이를 직접 입력하세요.")
+        tilt_txt = f"스마트폰 기울기 중앙값 {tilt_mid:.1f}° (앞뒤·좌우 보정)"
+        tilt_of = None
+    elif a.phone:
         pt, pv = load_phone_tilt(a.phone, a.phone_col, a.phone_offset, a.phone_zero)
         tilt_of = lambda t: float(np.interp(t, pt, pv))  # noqa: E731
         tilt_txt = "핸드폰 기울기"
@@ -223,7 +251,7 @@ def main(argv=None):
     print(f"3D 점 {len(P):,}개 | 높이 {np.percentile(P[:, 2], 2):.2f} ~ {np.percentile(P[:, 2], 98):.2f} m")
 
     name = os.path.splitext(os.path.basename(a.file))[0]
-    base = os.path.splitext(a.file)[0] + "_3d"
+    base = os.path.splitext(a.file)[0] + ("_imu" if a.imu else "") + "_3d"
     src = os.path.basename(a.poses)
     write_ply(base + ".ply", P)
     write_png(base + ".png", P, poses, f"{name} | height {a.height} m, tilt {tilt_mid:.0f}° | poses: {src}")

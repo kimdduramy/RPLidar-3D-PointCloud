@@ -1,0 +1,147 @@
+"""청미프 센서 CSV를 라이다 시각에 맞춰 회전량과 기울기를 구한다."""
+
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+from scipy.integrate import cumulative_trapezoid
+
+GAP = 0.25  # 이보다 오래 센서 값이 비면 사이를 추측하지 않는다.
+
+
+def options(parser):
+    parser.add_argument("--imu", help="스마트폰 센서 탭에서 저장한 phone_*.csv")
+    parser.add_argument("--imu-start", type=float, help="라이다 0초에 해당하는 폰 실험 경과 시간(초)")
+
+
+def read(path):
+    samples = {"gyro": [], "accel": []}
+    batches = {}
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rows = csv.DictReader(f)
+        if not {"phone_s", "sensor", "x", "y", "z", "unit"} <= set(rows.fieldnames or []):
+            raise ValueError("스마트폰 센서 탭에서 저장한 CSV를 골라 주세요.")
+        for r in rows:
+            kind = r["sensor"]
+            if kind not in samples:
+                continue
+            if r["unit"] != ("rad/s" if kind == "gyro" else "m/s²"):
+                raise ValueError("각속도(rad/s)와 가속도(m/s²) 단위를 확인해 주세요.")
+            row = [float(r[k]) for k in ("phone_s", "x", "y", "z")]
+            if not np.isfinite(row).all():
+                raise ValueError("센서 값에 빈 값이나 잘못된 숫자가 있어요.")
+            samples[kind].append(row)
+            if r.get("pc_request_unix_s") and r.get("pc_response_unix_s"):
+                a, b = float(r["pc_request_unix_s"]), float(r["pc_response_unix_s"])
+                if 0 <= b - a < 0.25:
+                    batches[a, b] = max(row[0], batches.get((a, b), -np.inf))
+    return samples, batches
+
+
+def link_path(walk):
+    return Path(walk).with_suffix(".imu.json")
+
+
+def auto_start(walk, phone, batches):
+    path = link_path(walk)
+    if not path.is_file():
+        raise ValueError("자동 연결 정보가 없어요. 라이다 0초일 때의 폰 시간을 직접 넣어 주세요.")
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    if meta["phone"] != Path(phone).name:
+        raise ValueError("이 녹화와 연결한 폰 파일이 달라요. 파일을 다시 선택해 주세요.")
+    # 폰의 시계는 요청과 응답 중간 시각에서 해당 묶음의 마지막 표본 시각을 빼서 맞춘다.
+    clocks = [(a + b) / 2 - t for (a, b), t in batches.items()]
+    if len(clocks) < 4 or np.ptp(np.percentile(clocks, [10, 90])) > 0.15:
+        raise ValueError("폰 시간 차이가 불안정해요. 실험을 중간에 멈추지 말고 다시 측정해 주세요.")
+    return float(meta["lidar_unix_s"]) - float(np.median(clocks))
+
+
+def series(rows, start, end, label):
+    if len(rows) < 10:
+        raise ValueError(f"{label} 값이 부족해요. LiDAR IMU 실험으로 다시 측정해 주세요.")
+    data = np.asarray(rows)
+    t = data[:, 0] - start
+    if np.any(np.diff(t) <= 0):
+        raise ValueError(f"{label} 시간 순서가 잘못됐어요.")
+    if t[0] > 0.06 or t[-1] < end - 0.06:
+        raise ValueError(f"{label} 기록이 녹화를 덮지 못해요 ({t[0]:.2f}~{t[-1]:.2f}초, 필요 0~{end:.2f}초).")
+    lo = max(0, np.searchsorted(t, 0, side="right") - 1)
+    hi = min(len(t), np.searchsorted(t, end) + 1)
+    t = t[lo:hi]
+    if len(t) < 10 or np.max(np.diff(t)) > GAP:
+        raise ValueError(f"{label} 기록이 끊겼어요. 폰 화면을 켜고 다시 측정해 주세요.")
+    return t, data[lo:hi, 1:]
+
+
+def unit(v):
+    return v / np.linalg.norm(v)
+
+
+def gravity(t, rate, at, acc):
+    """폰 기준 위쪽 벡터. 자이로로 돌리고 중력이 주로 보일 때만 천천히 보정한다."""
+    still = acc[at <= 1.5]
+    v = np.median(still, axis=0)
+    if not 8.5 < np.linalg.norm(v) < 11.1 or v[2] < 1 or np.std(still, axis=0).max() > 0.7:
+        raise ValueError("중력 포함 가속도를 확인하고 화면이 위로 오게 고정한 뒤 처음 3초간 멈춰 주세요.")
+    up = np.empty_like(rate)
+    up[0] = unit(v)
+    obs = np.column_stack([np.interp(t, at, col) for col in acc.T])
+    for i, dt in enumerate(np.diff(t), 1):
+        step = -0.5 * (rate[i - 1] + rate[i]) * dt
+        angle = np.linalg.norm(step)
+        v = up[i - 1]
+        if angle > 1e-10:
+            axis = step / angle
+            v = (
+                v * np.cos(angle)
+                + np.cross(axis, v) * np.sin(angle)
+                + axis * (axis @ v) * (1 - np.cos(angle))
+            )
+        if abs(np.linalg.norm(obs[i]) - 9.81) < 1.2:
+            v += (1 - np.exp(-dt / 0.8)) * (unit(obs[i]) - v)
+        up[i] = unit(v)
+    return up
+
+
+class Motion:
+    def __init__(self, args, end, tilted=False):
+        rows, batches = read(args.imu)
+        start = args.imu_start
+        if start is None:
+            start = auto_start(args.file, args.imu, batches)
+        if not np.isfinite(start) or end < 2:
+            raise ValueError("시작 시차를 확인하고 처음 3초간 정지한 녹화를 사용하세요.")
+        t, rate = series(rows["gyro"], start, end, "자이로")
+        still = rate[t <= 1.5]
+        bias = np.median(still, axis=0)
+        if len(still) < 8 or np.linalg.norm(bias) > 0.08 or np.std(still, axis=0).max() > 0.06:
+            raise ValueError("측정 시작 때 움직였거나 시간이 맞지 않아요. 처음 3초간 멈춰 주세요.")
+        rate -= bias
+        self.t = t
+        print(f"스마트폰 시간 맞춤 · 라이다 0초 = 폰 {start:.3f}초 · 자이로 {len(t)}개")
+        if tilted or rows["accel"]:
+            at, acc = series(rows["accel"], start, end, "가속도")
+            up = gravity(t, rate, at, acc)
+            if not tilted and np.median(up[:, 2]) < np.cos(np.deg2rad(15)):
+                raise ValueError("2D에는 화면이 위를 향하도록 수평으로 걸은 파일을 골라 주세요.")
+            # 폰 위쪽 짧은 변이 숙이는 쪽. 라이다 좌표의 앞, 왼쪽, 위 = 폰 y, -x, z.
+            self.pitch = np.arcsin(np.clip(-up[:, 1], -1, 1))
+            self.roll = np.arctan2(-up[:, 0], up[:, 2])
+            omega = np.sum(rate * up, axis=1)
+        else:
+            omega = rate[:, 2]
+        self.yaw = cumulative_trapezoid(omega, t, initial=0)
+
+    def turn(self, start, end):
+        return np.interp(end, self.t, self.yaw) - np.interp(start, self.t, self.yaw)
+
+    def attitude(self, times):
+        return np.interp(times, self.t, self.pitch), np.interp(times, self.t, self.roll)
+
+
+def load(args, end, tilted=False):
+    try:
+        return Motion(args, end, tilted)
+    except (OSError, ValueError, TypeError, KeyError, csv.Error) as exc:
+        raise SystemExit(f"스마트폰 보정 중단 · {exc}") from None

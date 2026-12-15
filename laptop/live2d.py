@@ -44,7 +44,7 @@ HEADER = struct.Struct("<4sIIdH")
 
 
 # ---------------------------------------------------------------- 측정값 받기
-def udp_source(port, q, stop):
+def udp_source(port, q, stop, sync=False):
     """파이가 보낸 바퀴를 받아 큐에 넣음: (녹화 번호, 바퀴, 시간, 각도, 거리, 품질)"""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
@@ -53,6 +53,7 @@ def udp_source(port, q, stop):
     while not stop.is_set():
         try:
             msg, _ = sock.recvfrom(65535)
+            received = time.time()
         except socket.timeout:
             continue
         except OSError:
@@ -62,6 +63,8 @@ def udp_source(port, q, stop):
         _, sess, n, t, k = HEADER.unpack_from(msg)
         if len(msg) != HEADER.size + 12 * k:
             continue
+        if sync and n < 20 and np.isfinite(t):
+            print(f"IMU_SYNC {sess} {n} {t:.8f} {received:.6f}", flush=True)
         v = np.frombuffer(msg, dtype="<f4", offset=HEADER.size).reshape(-1, 3).astype(float)
         q.put((sess, n, t, v[:, 0], v[:, 1], v[:, 2]))
 
@@ -316,7 +319,7 @@ def main(argv=None):
         src = threading.Thread(target=replay_source, daemon=True,
                                args=(a.replay, a.speed, a.loop, q, stop, live.restart_replay))
     else:
-        src = threading.Thread(target=udp_source, args=(a.udp_port, q, stop), daemon=True)
+        src = threading.Thread(target=udp_source, args=(a.udp_port, q, stop, a.stdin_stop), daemon=True)
     worker = threading.Thread(target=live.run, args=(q, stop), daemon=True)
 
     try:
