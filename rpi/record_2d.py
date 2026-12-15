@@ -12,11 +12,19 @@
   - 시작할 때 3초 정도 가만히 서 있다가 출발
   - 가능하면 출발한 자리로 돌아와서 끝내기 (지도가 얼마나 틀어졌는지 확인 가능)
 
+실시간 지도 (노트북 화면·핸드폰으로 보기)
+  python rpi/record_2d.py --name walk01 --live
+  → 바퀴마다 측정값을 노트북(핫스팟을 켠 컴퓨터)으로도 보냄. 노트북에서 laptop/live2d.py 실행.
+    와이파이가 끊겨도 녹화 파일은 지금처럼 그대로 저장됨.
+
 저장 형식 (data/walk01.csv): scan, t_s, theta_deg, dist_mm, quality
   scan = 라이다 몇 번째 바퀴인지, t_s = 녹화 시작 후 시간(초)
 """
 import argparse
 import os
+import random
+import socket
+import struct
 import sys
 import time
 
@@ -24,11 +32,59 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from chungmi import load_config  # noqa: E402
 
 
+LIVE_PORT = 5600
+
+
+def default_gateway():
+    """이 파이가 연결된 와이파이의 공유기 주소 (윈도우 핫스팟이면 노트북 = 192.168.137.1)"""
+    try:
+        with open("/proc/net/route") as f:
+            for line in f.readlines()[1:]:
+                p = line.split()
+                if p[1] == "00000000" and int(p[3], 16) & 2:
+                    return socket.inet_ntoa(struct.pack("<L", int(p[2], 16)))
+    except Exception:
+        pass
+    return "192.168.137.1"
+
+
+class LiveSender:
+    """바퀴마다 측정값을 UDP로 노트북에 보냄. 실패해도 녹화에는 영향 없음 (조용히 건너뜀)
+
+    패킷: 'CMF1', 녹화 번호(uint32), 바퀴(uint32), 시간 s(double), 점 개수(uint16), 점마다 (각도, 거리mm, 품질) float32
+    """
+
+    def __init__(self, host, port):
+        self.addr = (host, port)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+        self.session = random.getrandbits(32)
+        self.n_fail = 0
+
+    def send(self, n_scan, t, pts):
+        pts = pts[:4000]
+        body = struct.pack(f"<{3 * len(pts)}f", *[v for p in pts for v in p])
+        msg = struct.pack("<4sIIdH", b"CMF1", self.session, n_scan, t, len(pts)) + body
+        try:
+            self.sock.sendto(msg, self.addr)
+        except OSError:
+            self.n_fail += 1
+
+
 def main():
     ap = argparse.ArgumentParser(description="걸으면서 2D 측정값 녹화")
     ap.add_argument("--name", default=None, help="파일 이름 (기본: walk_시분초)")
     ap.add_argument("--config", default=None)
+    ap.add_argument("--live", nargs="?", const="auto", metavar="노트북주소",
+                    help="실시간 지도용으로 노트북에도 보내기 (주소를 안 쓰면 핫스팟 컴퓨터로 자동)")
+    ap.add_argument("--live-port", type=int, default=LIVE_PORT, help="보낼 포트 (노트북 live2d.py와 같아야 함)")
     a = ap.parse_args()
+
+    sender = None
+    if a.live:
+        host = default_gateway() if a.live == "auto" else a.live
+        sender = LiveSender(host, a.live_port)
+        print(f"실시간 보내기: {host}:{a.live_port} (노트북에서 python laptop/live2d.py 실행)")
 
     cfg = load_config(a.config)
     lid = cfg["lidar"]
@@ -72,9 +128,11 @@ def main():
                         if i == 0:
                             continue  # 시작 직후 바퀴는 중간부터 잘려 있음
                         t = time.monotonic() - t0
-                        lines = [f"{n_scans},{t:.3f},{ang:.2f},{dist:.1f},{q}\n"
-                                 for q, ang, dist in scan if dist > 0 and q > 0]
+                        good = [(ang, dist, q) for q, ang, dist in scan if dist > 0 and q > 0]
+                        lines = [f"{n_scans},{t:.3f},{ang:.2f},{dist:.1f},{q}\n" for ang, dist, q in good]
                         f.writelines(lines)
+                        if sender:
+                            sender.send(n_scans, t, good)
                         n_scans += 1
                         n_pts += len(lines)
                         now = time.monotonic()
