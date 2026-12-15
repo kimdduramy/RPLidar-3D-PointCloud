@@ -5,6 +5,7 @@
 > **처음 해보는 사람은 → [걸으면서 2D 지도 만들기 — 실행 단계](docs/RUN_2D.md)부터 보세요.**
 > 노트북에서 명령어 없이 하려면 저장소 폴더의 **`run_gui.bat`**을 더블클릭하세요.
 > **걸으면서 핸드폰으로 지도가 그려지는 걸 보려면 → [실시간 2D 지도](docs/RUN_LIVE.md)** (`run_live.bat`)
+> **[스마트폰 센서 기록](docs/PHONE.md)** · 기존 GUI에서 업데이트 후 다시 열기 → 스마트폰 센서 탭 · [GUI 시행착오와 변경 순서](docs/LOG.md)
 > 설계서(Claude Code용): 1단계 [통합 GUI](docs/GUI_DESIGN.md) · 2단계 [실시간 확인 + AI 품질 검사](docs/STAGE2_REALTIME_AI.md)
 > 실제 관측 데이터는 [recordings/](recordings/README.md), 문제와 해결 기록은 [시행착오 기록](docs/LOG.md), 첫 3D 결과는 [3D 뷰어 (돌려 보기)](https://raw.githack.com/kimdduramy/rplidar-3d-pointcloud/main/docs/3d/walk11.html)에 있어요.
 
@@ -84,8 +85,7 @@ python laptop/slam2d.py data/walk01.csv
 | 몸이 뒤 60°를 가림, 아무것도 없는 복도 (1회) | 4.2 m | 14 m | 14 m (실패) |
 
 방 안에서는 어느 경우든 5cm 안팎으로 정확해요. 약점은 **똑같이 생긴 긴 복도**예요
-(벽이 양옆에만 보이면 앞으로 몇 m 갔는지를 알기 어려움). 다음 단계로 핸드폰 센서
-(자이로 = 돌아선 각도, 걸음 수 = 앞으로 간 거리)를 붙여서 보완할 예정이에요. **실제 장비로는 아직 안 돌려봤어요.**
+(벽이 양옆에만 보이면 앞으로 몇 m 갔는지를 알기 어려움). 핸드폰의 각속도와 가속도는 별도 CSV로 기록할 수 있어요. 이 값으로 위치를 보정하는 작업은 아직 남아 있어요.
 
 ## ② 멈춰서 3D 스캔 — 배선
 

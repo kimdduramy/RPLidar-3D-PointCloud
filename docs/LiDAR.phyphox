@@ -1,0 +1,65 @@
+<phyphox version="1.10">
+  <title>LiDAR IMU</title>
+  <category>청미프</category>
+  <description>자이로와 중력을 포함한 가속도를 함께 측정해요.</description>
+  <data-containers>
+    <container size="6000">gyrT</container>
+    <container size="6000">gyrX</container>
+    <container size="6000">gyrY</container>
+    <container size="6000">gyrZ</container>
+    <container size="6000">accT</container>
+    <container size="6000">accX</container>
+    <container size="6000">accY</container>
+    <container size="6000">accZ</container>
+  </data-containers>
+  <input>
+    <sensor type="gyroscope" rate="50">
+      <output component="t">gyrT</output>
+      <output component="x">gyrX</output>
+      <output component="y">gyrY</output>
+      <output component="z">gyrZ</output>
+    </sensor>
+    <sensor type="accelerometer" rate="50">
+      <output component="t">accT</output>
+      <output component="x">accX</output>
+      <output component="y">accY</output>
+      <output component="z">accZ</output>
+    </sensor>
+  </input>
+  <views>
+    <view label="IMU">
+      <value label="gyrX" unit="rad/s" precision="3">
+        <input>gyrX</input>
+      </value>
+      <value label="gyrY" unit="rad/s" precision="3">
+        <input>gyrY</input>
+      </value>
+      <value label="gyrZ" unit="rad/s" precision="3">
+        <input>gyrZ</input>
+      </value>
+      <value label="accX" unit="m/s²" precision="3">
+        <input>accX</input>
+      </value>
+      <value label="accY" unit="m/s²" precision="3">
+        <input>accY</input>
+      </value>
+      <value label="accZ" unit="m/s²" precision="3">
+        <input>accZ</input>
+      </value>
+    </view>
+  </views>
+  <export>
+    <set name="gyroscope">
+      <data name="gyrT">gyrT</data>
+      <data name="gyrX">gyrX</data>
+      <data name="gyrY">gyrY</data>
+      <data name="gyrZ">gyrZ</data>
+    </set>
+    <set name="accelerometer">
+      <data name="accT">accT</data>
+      <data name="accX">accX</data>
+      <data name="accY">accY</data>
+      <data name="accZ">accZ</data>
+    </set>
+  </export>
+</phyphox>
