@@ -24,14 +24,33 @@ def address(raw):
     return str(ip), url.port or 80
 
 
+# 최초 접속에는 폰에 남은 실험 전체가 온다. 잘린 응답은 JSON으로 해석하지 않는다.
+MAX_RESPONSE = 64 * 1024 * 1024
+
+
+class ResponseError(ValueError):
+    """폰에 남은 기록을 보존한 채 수신 문제를 안내한다."""
+
+
 def get(addr, path):
-    conn = http.client.HTTPConnection(*addr, timeout=3)
+    conn = http.client.HTTPConnection(*addr, timeout=15 if "full" in path else 3)
     try:
         conn.request("GET", path)
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError(f"HTTP {response.status} · 폰에서 원격 접속을 확인해 주세요.")
-        return json.loads(response.read(8000000))
+        too_large = "기록이 64 MiB를 넘어요. 폰에서 실험 데이터를 먼저 내보내고 새 실험으로 연결하세요."
+        if response.length is not None and response.length > MAX_RESPONSE:
+            raise ResponseError(too_large)
+        try:
+            data = response.read(MAX_RESPONSE + 1)
+            if len(data) > MAX_RESPONSE:
+                raise ResponseError(too_large)
+            if response.length:
+                raise http.client.IncompleteRead(b"", response.length)
+            return json.loads(data)
+        except (http.client.IncompleteRead, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ResponseError("응답을 온전히 읽지 못했어요. 폰 기록을 지우지 말고 다시 연결해 주세요.") from exc
     finally:
         conn.close()
 
@@ -73,6 +92,7 @@ def record(raw, stop, send, directory):
     counts = dict.fromkeys(sensors, 0)
     session = None
     latest = {}
+    recent = {}
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / datetime.datetime.now().strftime("phone_%Y%m%d_%H%M%S_%f.csv")
     with path.open("x", newline="", encoding="utf-8") as file:
@@ -82,6 +102,7 @@ def record(raw, stop, send, directory):
         )
         file.flush()
         send("path", path)
+        send("state", "폰에 남은 센서 기록을 불러오는 중…")
         while not stop.is_set():
             # 각 센서의 시간 열을 기준으로 지난 요청 뒤에 생긴 값만 받는다.
             query = {}
@@ -111,6 +132,9 @@ def record(raw, stop, send, directory):
                     last[kind] = t
                     counts[kind] += 1
                     changed = True
+                    recent[kind] = row
+                if counts[kind]:
+                    t, x, y, z = recent[kind]
                     latest[kind] = (
                         f"{kind}  {t:.2f}초  ·  {counts[kind]}개\nX {x:.3f}   Y {y:.3f}   Z {z:.3f}  {unit}"
                     )
@@ -119,7 +143,9 @@ def record(raw, stop, send, directory):
                 send("values", "\n".join(latest.values()))
             state = "수신 중 · CSV 저장 중" if changed else "새 값 대기 중 · 폰에서 ▶ 버튼을 확인해 주세요."
             if status.get("measuring") is False:
-                state = "연결됨 · 폰에서 ▶ 버튼을 눌러 주세요."
+                count = sum(counts.values())
+                state = (f"폰 일시정지 · {count:,}개 저장됨 · 저장을 마치려면 [센서 저장 끝]" if count
+                         else "연결됨 · 폰에서 ▶ 버튼을 눌러 주세요.")
             send("state", state)
             stop.wait(0.2)
     return sum(counts.values())
