@@ -674,7 +674,12 @@ class App:
         self.phone_start_btn.configure(state="normal")
         self.phone_end_btn.configure(state="disabled")
         if isinstance(result, Exception):
-            self.phone_state.set("수신 중단 · 폰 주소와 원격 접속을 확인해 주세요.")
+            if isinstance(result, phyphox.ResponseError):
+                self.phone_state.set(str(result))
+            else:
+                self.phone_state.set("수신 중단 · 폰 주소와 원격 접속을 확인해 주세요.")
+            if self.phone_path.get() and not self.phone_values.get():
+                self.log("[스마트폰] 센서 값 저장을 확인하지 못했어요. 파일에 열 이름만 있을 수 있어요.", "warn")
             self.log(f"[스마트폰] {result}", "err")
         else:
             msg = f"저장 완료 · 센서 값 {result}개" if result else "저장 종료 · 받은 값이 없어요."

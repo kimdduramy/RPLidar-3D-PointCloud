@@ -1,6 +1,7 @@
 """실제 핸드폰 없이 수신과 저장을 확인한다."""
 
 import csv
+import io
 import tempfile
 import threading
 import unittest
@@ -40,6 +41,34 @@ class PhoneTest(unittest.TestCase):
     def rows(self):
         with next(self.folder.glob("*.csv")).open(encoding="utf-8") as f:
             return list(csv.DictReader(f))
+
+    @patch("laptop.phyphox.http.client.HTTPConnection")
+    def test_large_response(self, connect):
+        response = connect.return_value.getresponse.return_value
+        response.status = 200
+        response.length = None
+        # 마지막 측정값이 예전 8,000,000 바이트 경계 너머에 있다.
+        data = b'{"buffer":' + b' ' * 8_000_000 + b'[1,2,3]}'
+        response.read.side_effect = io.BytesIO(data).read
+        self.assertEqual(phyphox.get(("127.0.0.1", 8080), "/get?gyrT=full"), {"buffer": [1, 2, 3]})
+        connect.return_value.close.assert_called_once()
+
+    @patch("laptop.phyphox.http.client.HTTPConnection")
+    def test_incomplete_and_oversized(self, connect):
+        response = connect.return_value.getresponse.return_value
+        response.status = 200
+        response.length = None
+        response.read.return_value = b'{"buffer":[1,'
+        with self.assertRaisesRegex(phyphox.ResponseError, "다시 연결"):
+            phyphox.get(("127.0.0.1", 8080), "/get")
+        response.length = phyphox.MAX_RESPONSE + 1
+        with self.assertRaisesRegex(phyphox.ResponseError, "내보내고"):
+            phyphox.get(("127.0.0.1", 8080), "/get")
+        with patch.object(phyphox, "MAX_RESPONSE", 4):
+            response.length = None
+            response.read.return_value = b"12345"
+            with self.assertRaisesRegex(phyphox.ResponseError, "내보내고"):
+                phyphox.get(("127.0.0.1", 8080), "/get")
 
     @patch("laptop.phyphox.get")
     def test_distinct_samples(self, get):
