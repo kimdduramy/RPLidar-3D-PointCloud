@@ -4,7 +4,7 @@
   python laptop/gui.py        (또는 저장소 폴더의 run_gui.bat 더블클릭)
 
 하는 일
-  - 스마트폰 센서 탭에서 phyphox 측정값을 별도 CSV로 기록한다.
+  - 스마트폰 센서 화면에서 phyphox 측정값을 별도 CSV로 기록한다.
   - 지도 계산은 하지 않는다. laptop/slam2d.py, laptop/tilt3d.py, laptop/live2d.py를 "실행만" 한다.
   - 실행할 때 로그 첫 줄에 실제 명령어를 찍는다 → GUI 없이도 같은 결과를 낼 수 있음 (보고서에 그대로 옮기기)
   - 옵션 칸은 각 스크립트의 build_parser()를 읽어 자동으로 만든다 (laptop/gui_options.py)
@@ -75,6 +75,8 @@ UPDATE_FILES = ("README.md", "CLAUDE.md", "AGENTS.md", "run_gui.bat", "run_live.
 
 WARN_BG = "#fff3b0"
 ERR_FG = "#c00000"
+# 녹화 화면의 실시간 지도 색 (핸드폰 화면 live_view.html과 비슷하게)
+MAP_BG, MAP_PT, MAP_PATH, MAP_DIM, MAP_BAD = "#15181D", "#5FB3FF", "#FFB547", "#C9CED6", "#FF6B5E"
 NO_INTERNET = 99  # 업데이트 작업이 돌려주는 "인터넷 안 됨" 코드
 
 
@@ -97,9 +99,9 @@ def absp(path):
 
 
 def is_recording(name):
-    """walk*.csv 녹화 파일인지 (walk03_193012.csv 포함, _map/_traj 결과는 제외)"""
+    """walk*.csv 녹화 파일인지 (walk03_193012.csv 포함, _map/_traj/_features 결과는 제외)"""
     n = name.lower()
-    return n.startswith("walk") and n.endswith(".csv") and not re.search(r"_(map|traj|3d)\.csv$", n)
+    return n.startswith("walk") and n.endswith(".csv") and not re.search(r"_(map|traj|3d|features)\.csv$", n)
 
 
 def find_files(test, extra_dir=None):
@@ -491,7 +493,11 @@ class App:
         self.big_font = tkfont.Font(family=base["family"], size=13, weight="bold")
         self.bold_font = tkfont.Font(family=base["family"], size=10, weight="bold")
         self.log_font = tkfont.Font(family=base["family"], size=10)
+        self.title_font = tkfont.Font(family=base["family"], size=17, weight="bold")
         st = ttk.Style()
+        st.layout("Hidden.TNotebook.Tab", [])  # 탭 글자 숨김: 화면은 버튼으로 바꿈
+        st.configure("Rec.Treeview", rowheight=34, font=self.log_font)
+        st.configure("Rec.Treeview.Heading", font=self.bold_font)
         st.configure("Link.TButton", relief="flat")
         st.configure("Run.TButton", font=self.bold_font, padding=(14, 6))
         st.configure("Big.TButton", font=self.bold_font, padding=(18, 9))
@@ -499,36 +505,75 @@ class App:
         st.configure("Card.TLabelframe.Label", font=self.bold_font, foreground="#1a4fa0")
 
     def _build(self):
-        top = ttk.Frame(self.root, padding=(8, 6))
+        top = ttk.Frame(self.root, padding=(12, 8))
         top.pack(fill="x")
         ttk.Label(top, text="청미프 라이다 도구", font=self.big_font).pack(side="left")
+        self.hdr_pi = ttk.Label(top, text="● 파이 확인 중", foreground="#777")
+        self.hdr_pi.pack(side="left", padx=(18, 0))
+        self.hdr_phone = ttk.Label(top, text="○ 핸드폰 센서 안 씀", foreground="#666")
+        self.hdr_phone.pack(side="left", padx=(14, 0))
         self.update_btn = ttk.Button(top, text="업데이트", command=self.on_update)
         self.update_btn.pack(side="right")
         self.run_buttons.append(self.update_btn)
+        ttk.Button(top, text="처음 설정…", command=self.open_setup).pack(side="right", padx=6)
         self.status = ttk.Label(top, text="", foreground="#b05000", font=self.bold_font)
         self.status.pack(side="right", padx=12)
+        ttk.Separator(self.root).pack(fill="x")
+        self._build_log()
 
-        vpane = ttk.PanedWindow(self.root, orient="vertical")
-        vpane.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        hpane = ttk.PanedWindow(vpane, orient="horizontal")
-        vpane.add(hpane, weight=3)
+        self.body = ttk.Frame(self.root)
+        self.body.pack(fill="both", expand=True)
+        self.imu_fields = {}
+        self.anchors = {}
+        self.pair_phone = None
+        self.phone_state = tk.StringVar(value="센서 연결 전")
 
-        self.nb = ttk.Notebook(hpane)
+        # 작업 화면 (2D·3D·결과·스마트폰): 탭 글자는 숨기고 버튼으로 오감
+        self.page_work = ttk.Frame(self.body, padding=(12, 8, 12, 0))
+        wbar = ttk.Frame(self.page_work)
+        wbar.pack(fill="x", pady=(0, 8))
+        self.work_back_btn = ttk.Button(wbar, text="← 녹화 목록", command=self._work_back)
+        self.work_back_btn.pack(side="left")
+        self.work_title = ttk.Label(wbar, text="", font=self.big_font)
+        self.work_title.pack(side="left", padx=12)
+        hpane = ttk.PanedWindow(self.page_work, orient="horizontal")
+        hpane.pack(fill="both", expand=True)
+        self.nb = ttk.Notebook(hpane, style="Hidden.TNotebook")
         hpane.add(self.nb, weight=3)
         pv = ttk.LabelFrame(hpane, text="미리보기")
         hpane.add(pv, weight=2)
         self.preview = Preview(pv, self.big_font)
         self.preview.pack(fill="both", expand=True)
-        # 처음 칸 나누기: 왼쪽 입력 55%, 오른쪽 미리보기 45% (마우스로 경계를 끌어 바꿀 수 있음)
-        self.root.after(200, lambda: hpane.sashpos(0, int(hpane.winfo_width() * 0.55)))
 
-        logf = ttk.LabelFrame(vpane, text="실행 로그")
-        vpane.add(logf, weight=1)
-        bar = ttk.Frame(logf)
-        bar.pack(fill="x")
-        ttk.Button(bar, text="로그 지우기", command=self.clear_log).pack(side="right", padx=4, pady=2)
-        self.logtext = tk.Text(logf, height=6, wrap="word", font=self.log_font, state="disabled")
-        sb = ttk.Scrollbar(logf, command=self.logtext.yview)
+        def first_split(_e):  # 처음 보일 때 한 번: 왼쪽 입력 55%, 오른쪽 미리보기 45%
+            hpane.unbind("<Map>")
+            self.root.after(50, lambda: hpane.sashpos(0, int(hpane.winfo_width() * 0.55)))
+        hpane.bind("<Map>", first_split)
+
+        self.page_rec = self._page_record(self.body)
+        self.tab2d = self._tab_2d()
+        self.tab3d = self._tab_3d()
+        self.tabres = self._tab_results()
+        self.tabphone = self._tab_phone()
+        self.nb.bind("<<NotebookTabChanged>>", self._on_tab)
+        self.page_home = self._page_home(self.body)
+        self.page = None
+        self.work_back = "home"
+        self.show_page("home")
+        self.root.after(500, self._map_tick)
+
+    def _build_log(self):
+        """맨 아래 실행 기록: 평소에는 마지막 한 줄만, 펼치면 전체"""
+        foot = ttk.Frame(self.root, padding=(12, 4))
+        foot.pack(side="bottom", fill="x")
+        self.log_toggle = ttk.Button(foot, text="실행 기록 펼치기", command=self.toggle_log)
+        self.log_toggle.pack(side="left")
+        ttk.Button(foot, text="로그 지우기", command=self.clear_log).pack(side="right")
+        self.log_last = ttk.Label(foot, text="", foreground="#555")
+        self.log_last.pack(side="left", padx=10, fill="x", expand=True)
+        self.logbox = ttk.Frame(self.root, padding=(12, 0))
+        self.logtext = tk.Text(self.logbox, height=9, wrap="word", font=self.log_font, state="disabled")
+        sb = ttk.Scrollbar(self.logbox, command=self.logtext.yview)
         self.logtext.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.logtext.pack(fill="both", expand=True)
@@ -536,22 +581,45 @@ class App:
         self.logtext.tag_configure("warn", background=WARN_BG)
         self.logtext.tag_configure("err", foreground=ERR_FG)
         self.logtext.tag_configure("ok", foreground="#1b7a1b")
+        self.log_open = False
 
-        self.imu_fields = {}
-        self.anchors = {}
-        self.pair_phone = None
-        self.phone_state = tk.StringVar(value="센서 연결 전")
-        self.tablive = self._tab_live()
-        self.tab2d = self._tab_2d()
-        self.tab3d = self._tab_3d()
-        self.tabres = self._tab_results()
-        self.tabphone = self._tab_phone()
-        self.nb.bind("<<NotebookTabChanged>>", self._on_tab)
+    def toggle_log(self, show=None):
+        self.log_open = (not self.log_open) if show is None else show
+        if self.log_open:
+            self.logbox.pack(side="bottom", fill="x", before=self.body)
+            self.log_toggle.configure(text="실행 기록 접기")
+            self.logtext.see("end")
+        else:
+            self.logbox.pack_forget()
+            self.log_toggle.configure(text="실행 기록 펼치기")
+
+    # ------------------------------------------------ 화면 바꾸기
+    def show_page(self, name):
+        pages = {"home": self.page_home, "record": self.page_rec, "work": self.page_work}
+        for p in pages.values():
+            p.pack_forget()
+        pages[name].pack(fill="both", expand=True)
+        self.page = name
+        if name == "home":
+            self.refresh_home()
+        elif name == "record":
+            self._map_redraw(refit=True)
+
+    def goto(self, tab):
+        """2D·3D·결과·스마트폰 화면으로 (돌아가기 버튼은 온 곳으로)"""
+        if self.page != "work":
+            self.work_back = self.page or "home"
+        self.show_page("work")
+        self.nb.select(tab)
+        self._on_tab()
+
+    def _work_back(self):
+        self.show_page(self.work_back)
 
     # ------------------------------------------------ 공용: 파일 고르기 줄
-    def _file_row(self, parent, row, label, var, values_fn, filetypes, on_pick=None):
+    def _file_row(self, parent, row, label, var, values_fn, filetypes, on_pick=None, width=40):
         ttk.Label(parent, text=label, font=self.bold_font).grid(row=row, column=0, sticky="w", pady=3)
-        cb = ttk.Combobox(parent, textvariable=var, values=values_fn(), width=40)
+        cb = ttk.Combobox(parent, textvariable=var, values=values_fn(), width=width)
         cb.grid(row=row, column=1, sticky="we", pady=3)
         cb.configure(postcommand=lambda: cb.configure(values=values_fn()))
 
@@ -585,13 +653,13 @@ class App:
     def _error_tab(self, key, title):
         sf = ScrollFrame(self.nb)
         self.nb.add(sf, text=title)
-        ttk.Label(sf.inner, text=f"{SCRIPTS[key]}를 읽지 못해서 이 탭을 쓸 수 없어요.\n\n{self.opt_err[key]}\n\n"
+        ttk.Label(sf.inner, text=f"{SCRIPTS[key]}를 읽지 못해서 이 화면을 쓸 수 없어요.\n\n{self.opt_err[key]}\n\n"
                   "오른쪽 위 [업데이트] 버튼으로 최신 코드를 받은 뒤 GUI를 다시 켜 보세요.\n"
                   "패키지가 없다는 오류면: pip install -r requirements_laptop.txt",
                   foreground=ERR_FG, wraplength=600, justify="left").pack(anchor="w")
         return sf
 
-    # ------------------------------------------------ 실시간 지도 탭
+    # ------------------------------------------------ 공용: 카드·안내 글
     def _card(self, parent, title):
         return ttk.LabelFrame(parent, text=title, style="Card.TLabelframe", padding=(12, 6, 12, 10))
 
@@ -633,8 +701,8 @@ class App:
                           "처음에는 phyphox의 자이로스코프 실험으로 확인해요. 두 센서를 같이 쓰려면 "
                           "docs/LiDAR.phyphox를 폰에서 열어요.\n\n"
                           "연결 후 폰에서 ▶를 누르고 숫자가 바뀌는지 확인하세요. "
-                          "라이다는 [실시간 지도]에서 녹화해요.\n\n"
-                          "gyro는 각속도, accel은 가속도예요. 센서 값이 보이면 라이다 녹화를 시작해요. 녹화 후 2D나 3D 탭에서 보정을 선택해요.\n\n"
+                          "라이다는 첫 화면의 [새 녹화 시작]에서 녹화해요.\n\n"
+                          "gyro는 각속도, accel은 가속도예요. 센서 값이 보이면 라이다 녹화를 시작해요. 녹화 후 녹화 목록에서 2D나 3D를 만들 때 보정을 선택해요.\n\n"
                           "끝나면 폰에서 측정과 원격 접속을 꺼 주세요.")
         return sf
 
@@ -648,6 +716,7 @@ class App:
         self.phone_values.set("")
         self.phone_path.set("")
         self.phone_state.set("연결 중…")
+        self.hdr_phone.configure(text="● 핸드폰 센서 받는 중", foreground="#1b7a1b")
 
         def send(key, value):
             self.q.put(("ui", self._phone_event, (key, value)))
@@ -673,6 +742,7 @@ class App:
 
     def _phone_done(self, result):
         self.phone_stop = None
+        self.hdr_phone.configure(text="○ 핸드폰 센서 안 씀", foreground="#666")
         self.phone_entry.configure(state="normal")
         self.phone_start_btn.configure(state="normal")
         self.phone_end_btn.configure(state="disabled")
@@ -689,82 +759,360 @@ class App:
             self.phone_state.set(msg)
             self.log(f"[스마트폰] {msg} {self.phone_path.get()}")
 
-    def _tab_live(self):
-        sf = ScrollFrame(self.nb)
-        self.nb.add(sf, text="실시간 지도")
-        f = sf.inner
-        f.columnconfigure(0, weight=1)
+    # ------------------------------------------------ 첫 화면: 녹화 목록
+    def _page_home(self, parent):
+        page = ttk.Frame(parent, padding=(12, 10, 12, 0))
+        head = ttk.Frame(page)
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text="녹화 파일", font=self.big_font).pack(side="left")
+        self._hint(head, "녹화를 고르면 그 파일로 할 수 있는 일이 오른쪽에 나와요.").pack(side="left", padx=12)
+        ttk.Button(head, text="●  새 녹화 시작", style="Big.TButton",
+                   command=lambda: self.show_page("record")).pack(side="right")
 
-        # 맨 위: 제목 + 처음 설정
-        head = ttk.Frame(f)
-        head.grid(row=0, column=0, sticky="we")
-        ttk.Label(head, text="걸으면서 지도가 그려지는 걸 노트북·핸드폰으로 봐요", font=self.bold_font).pack(side="left")
-        ttk.Button(head, text="처음 설정 (한 번만)…", command=self.open_setup).pack(side="right")
+        pane = ttk.PanedWindow(page, orient="horizontal")
+        pane.pack(fill="both", expand=True)
+        left = ttk.Frame(pane)
+        pane.add(left, weight=1)
+        lb = ttk.Frame(left)
+        lb.pack(side="bottom", fill="x", pady=8)
+        lb.columnconfigure((0, 1), weight=1, uniform="lb")
+        ttk.Button(lb, text="파이에서 가져오기…", command=self.pi_pick_files).grid(row=0, column=0, sticky="we")
+        ttk.Button(lb, text="다른 파일 열기…", command=self._home_open_file).grid(row=0, column=1, sticky="we",
+                                                                         padx=(6, 0))
+        ttk.Button(lb, text="모든 결과 파일 보기", command=lambda: self.goto(self.tabres)).grid(
+            row=1, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        tv = ttk.Treeview(left, columns=("info",), show="tree headings", selectmode="browse", style="Rec.Treeview")
+        tv.heading("#0", text="이름", anchor="w")
+        tv.heading("info", text="만든 것", anchor="w")
+        tv.column("#0", width=170, stretch=True)
+        tv.column("info", width=150, stretch=True)
+        tv.tag_configure("rec", foreground=ERR_FG)
+        sb = ttk.Scrollbar(left, command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        tv.pack(fill="both", expand=True)
+        tv.bind("<<TreeviewSelect>>", self._home_select)
+        self.home_tv = tv
 
-        # 모드: 두 버튼 중 하나
+        right = ttk.Frame(pane, padding=(18, 0, 0, 0))
+        pane.add(right, weight=3)
+
+        def first_split(_e):  # 처음 보일 때 한 번: 목록 칸 너비
+            pane.unbind("<Map>")
+            self.root.after(50, lambda: pane.sashpos(0, 330))
+        pane.bind("<Map>", first_split)
+        right.columnconfigure(0, weight=1, uniform="home")
+        right.columnconfigure(1, weight=1, uniform="home")
+        right.rowconfigure(0, weight=1)
+        det = ttk.Frame(right)
+        det.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        self.home_title = ttk.Label(det, text="", font=self.title_font)
+        self.home_title.pack(anchor="w")
+        self.home_sub = self._hint(det, "", 420)
+        self.home_sub.pack(anchor="w", pady=(2, 10))
+        self.home_cards = ttk.Frame(det)
+        self.home_cards.pack(fill="x")
+        wrap = []  # 칸 너비에 맞춰 줄바꿈할 글
+
+        c = self._card(self.home_cards, "2D 지도")
+        c.pack(fill="x", pady=(0, 10))
+        self.home_2d_state = ttk.Label(c, text="", wraplength=400, justify="left")
+        self.home_2d_state.pack(anchor="w")
+        wrap.append(self.home_2d_state)
+        b = ttk.Frame(c)
+        b.pack(anchor="w", pady=(8, 0))
+        self.home_2d_run = ttk.Button(b, text="2D 지도 만들기", style="Run.TButton", command=lambda: self._home_2d(True))
+        self.home_2d_run.pack(side="left")
+        self.run_buttons.append(self.home_2d_run)
+        ttk.Button(b, text="설정 바꿔서…", command=lambda: self._home_2d(False)).pack(side="left", padx=6)
+        self.home_2d_open = ttk.Button(b, text="지도 그림 열기", command=lambda: self._home_open("map"))
+        self.home_2d_open.pack(side="left")
+
+        c = self._card(self.home_cards, "3D 지도")
+        c.pack(fill="x", pady=(0, 10))
+        self.home_3d_state = ttk.Label(c, text="", wraplength=400, justify="left")
+        self.home_3d_state.pack(anchor="w")
+        wrap.append(self.home_3d_state)
+        b = ttk.Frame(c)
+        b.pack(anchor="w", pady=(8, 0))
+        ttk.Button(b, text="3D 만들기…", command=self._home_3d).pack(side="left")
+        self.home_3d_open = ttk.Button(b, text="3D 뷰어 열기", command=lambda: self._home_open("html"))
+        self.home_3d_open.pack(side="left", padx=6)
+
+        c = self._card(self.home_cards, "핸드폰 보정 · 선택")
+        c.pack(fill="x", pady=(0, 10))
+        self.home_phone_state = ttk.Label(c, text="", wraplength=400, justify="left")
+        self.home_phone_state.pack(anchor="w")
+        wrap.append(self.home_phone_state)
+        ttk.Button(self.home_cards, text="폴더에서 보기", command=lambda: self.home_path and reveal_file(self.home_path)
+                   ).pack(anchor="w")
+
+        def rewrap(e):
+            for lab in wrap:
+                lab.configure(wraplength=max(200, e.width - 40))
+            self.home_sub.configure(wraplength=max(200, e.width))
+        self.home_cards.bind("<Configure>", rewrap)
+
+        self.home_preview = Preview(right, self.big_font)
+        self.home_preview.grid(row=0, column=1, sticky="nsew")
+        self.home_path = None
+        return page
+
+    def _rec_info(self, path):
+        """녹화 파일 옆(또는 results/)에 이미 만든 결과가 있는지"""
+        stem = os.path.splitext(os.path.basename(path))[0]
+        folder = os.path.dirname(path)
+
+        def newest(sufs):
+            found = [os.path.join(d, stem + s) for d in (folder, os.path.join(folder, "results")) for s in sufs]
+            found = [p for p in found if os.path.exists(p)]
+            return max(found, key=os.path.getmtime) if found else None
+
+        info = {"map": newest(("_map.png", "_imu_map.png")),
+                "html": newest(("_3d.html", "_single_3d.html", "_imu_3d.html")),
+                "png3d": newest(("_3d.png", "_single_3d.png", "_imu_3d.png")),
+                "imu": os.path.exists(os.path.splitext(path)[0] + ".imu.json")}
+        made = [k for k, ok in (("2D", info["map"]), ("3D", info["html"])) if ok]
+        label = " · ".join(made) + " 만듦" if made else "아직 안 만듦"
+        info["label"] = label + (", 폰 연결" if info["imu"] else "")
+        return info
+
+    def refresh_home(self, select=None):
+        tv = self.home_tv
+        cur = select or self.home_path
+        tv.delete(*tv.get_children())
+        if self.pi_recording:
+            tv.insert("", "end", iid="__rec__", text="● 녹화 중", values=("눌러서 녹화 화면으로",), tags=("rec",))
+        paths = [absp(p) for p in self._recordings() if os.path.isfile(absp(p))]
+        paths.sort(key=os.path.getmtime, reverse=True)  # 최신이 위
+        names = [os.path.basename(p) for p in paths]
+        for p, n in zip(paths, names):
+            tv.insert("", "end", iid=p, text=n if names.count(n) == 1 else rel(p), values=(self._rec_info(p)["label"],))
+        if cur and cur != "__rec__" and tv.exists(cur):
+            tv.selection_set(cur)
+            tv.see(cur)
+        elif paths:
+            tv.selection_set(paths[0])
+        else:
+            self._home_show(None)
+
+    def _home_select(self, _e=None):
+        sel = self.home_tv.selection()
+        if not sel:
+            return
+        if sel[0] == "__rec__":
+            self.home_tv.selection_remove("__rec__")
+            self.show_page("record")
+            return
+        self._home_show(sel[0])
+
+    def _home_show(self, path):
+        import time
+        self.home_path = path
+        if path is None or not os.path.isfile(path):
+            self.home_title.configure(text="아직 녹화 파일이 없어요")
+            self.home_sub.configure(text="오른쪽 위 [● 새 녹화 시작]을 누르거나, 왼쪽 아래 [다른 파일 열기…]로 골라요.")
+            self.home_cards.pack_forget()
+            self.home_preview.show(None, "", "")
+            return
+        self.home_cards.pack(fill="x")
+        info = self._rec_info(path)
+        self.home_title.configure(text=os.path.basename(path))
+        when = time.strftime("%m월 %d일 %H:%M", time.localtime(os.path.getmtime(path)))
+        self.home_sub.configure(text=f"{rel(os.path.dirname(path)) or '.'} 폴더 · {when} 저장")
+        if info["map"]:
+            self.home_2d_state.configure(text=f"만듦 · {os.path.basename(info['map'])}", foreground="#1b7a1b")
+        else:
+            self.home_2d_state.configure(text="아직 안 만들었어요. 수평으로 들고 걸은 녹화면 바로 만들 수 있어요.",
+                                         foreground="")
+        if info["html"]:
+            self.home_3d_state.configure(text=f"만듦 · {os.path.basename(info['html'])}", foreground="#1b7a1b")
+        else:
+            self.home_3d_state.configure(text="아직 안 만들었어요. 기울여 들고 걸은 녹화로 만들어요.", foreground="")
+        self.home_phone_state.configure(
+            text="같이 기록한 폰 센서가 연결돼 있어요. 2D·3D 화면에서 보정을 고를 수 있어요." if info["imu"]
+            else "이 녹화와 같이 기록한 폰 센서가 없어요. 없어도 지도는 만들 수 있어요.")
+        self.home_2d_open.configure(state="normal" if info["map"] else "disabled")
+        self.home_3d_open.configure(state="normal" if info["html"] else "disabled")
+        pic = info["map"] or info["png3d"]
+        if info["map"] and info["png3d"] and os.path.getmtime(info["png3d"]) > os.path.getmtime(info["map"]):
+            pic = info["png3d"]
+        self.home_preview.show(pic, "", "")
+
+    def _home_open(self, kind):
+        p = self.home_path and self._rec_info(self.home_path)[kind]
+        if p and kind == "html":
+            open_in_browser(p)
+        elif p:
+            open_path(p)
+
+    def _home_2d(self, run):
+        p = self.home_path
+        if not p:
+            return
+        if self.form2d_main is None:
+            self.goto(self.tab2d)
+            return
+        self.file2d.set(rel(p))
+        self._picked_2d()
+        if run:
+            self.go_2d()
+        else:
+            self.goto(self.tab2d)
+
+    def _home_3d(self):
+        p = self.home_path
+        if p and self.form3d_adv is not None:
+            self.file3d.set(rel(p))
+            self._picked_3d()
+        self.goto(self.tab3d)
+
+    def _home_open_file(self):
+        start = self.settings.get("last_dir") or os.path.join(ROOT, "data")
+        p = filedialog.askopenfilename(parent=self.root, initialdir=start,
+                                       filetypes=[("녹화 파일", "*.csv"), ("모든 파일", "*.*")])
+        if not p:
+            return
+        self.settings["last_dir"] = os.path.dirname(p)
+        self.refresh_home()
+        if not self.home_tv.exists(os.path.abspath(p)):  # walk로 시작하지 않는 이름도 이번에는 보여 줌
+            self.home_tv.insert("", 0, iid=os.path.abspath(p), text=os.path.basename(p),
+                                values=(self._rec_info(p)["label"],))
+        self.home_tv.selection_set(os.path.abspath(p))
+
+    # ------------------------------------------------ 녹화 화면 (실시간 지도)
+    def _page_record(self, parent):
+        page = ttk.Frame(parent, padding=(12, 8, 12, 0))
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(2, weight=1)
+
+        bar = ttk.Frame(page)
+        bar.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, 8))
+        ttk.Button(bar, text="← 녹화 목록", command=lambda: self.show_page("home")).pack(side="left")
+        ttk.Label(bar, text="측정 방법", foreground="#555").pack(side="left", padx=(18, 6))
         self.live_mode = tk.StringVar(value="live")
         self._mode_prev = "live"
-        mb = ttk.Frame(f)
-        mb.grid(row=1, column=0, sticky="w", pady=(10, 6))
-        for val, text in (("live", "라즈베리파이로 측정"), ("replay", "녹화 재생 (라이다 없이 시연)")):
-            ttk.Radiobutton(mb, text=text, value=val, variable=self.live_mode, style="Seg.Toolbutton",
+        for val, text in (("live", "라즈베리파이로 측정"), ("replay", "녹화 재생 (라이다 없이)")):
+            ttk.Radiobutton(bar, text=text, value=val, variable=self.live_mode, style="Seg.Toolbutton",
                             command=self._on_mode_click).pack(side="left", padx=(0, 6))
 
-        # ---- 라즈베리파이 모드
-        self.live_pi = ttk.Frame(f)
-        self.live_pi.grid(row=2, column=0, sticky="we")
-        self.live_pi.columnconfigure(0, weight=1)
+        # 상태 세 칸: 파이 · 실시간 지도 · 핸드폰 센서
+        tiles = ttk.Frame(page)
+        tiles.grid(row=1, column=0, columnspan=2, sticky="we", pady=(0, 8))
+        for i in range(3):
+            tiles.columnconfigure(i, weight=1, uniform="tile")
         self.pi_host = tk.StringVar(value=PI_HOST)
         self.pi_user = tk.StringVar(value=PI_USER)
+        t1 = self._card(tiles, "라즈베리파이")
+        t1.grid(row=0, column=0, sticky="nswe", padx=(0, 6))
+        self.pi_conn = ttk.Label(t1, text="● 확인 중…", foreground="#777", font=self.bold_font)
+        self.pi_conn.pack(anchor="w")
+        self.pi_conn_hint = self._hint(t1, "", 330)
+        self.pi_conn_hint.pack(anchor="w")
 
-        c1 = self._card(self.live_pi, "①  파이 연결")
-        c1.grid(row=0, column=0, sticky="we", pady=(0, 8))
-        self.pi_conn = ttk.Label(c1, text="● 확인 중…", foreground="#777", font=self.big_font)
-        self.pi_conn.grid(row=0, column=0, sticky="w")
-        self.pi_conn_hint = self._hint(c1, "")
-        self.pi_conn_hint.grid(row=1, column=0, sticky="w")
+        t2 = self._card(tiles, "핸드폰으로 지도 보기")
+        t2.grid(row=0, column=1, sticky="nswe", padx=6)
+        self.live_state = ttk.Label(t2, text="꺼져 있음", font=self.bold_font, foreground="#777")
+        self.live_state.pack(anchor="w")
+        ur = ttk.Frame(t2)
+        ur.pack(fill="x", pady=(4, 0))
+        self.live_url = tk.StringVar(value="(켜면 나와요)")
+        ttk.Entry(ur, textvariable=self.live_url, state="readonly", width=22).pack(side="left", fill="x", expand=True)
+        ttk.Button(ur, text="복사", width=5, command=lambda: self._copy(self.live_url.get())).pack(side="left", padx=4)
+        self.live_browser_btn = ttk.Button(ur, text="노트북에서", state="disabled",
+                                           command=lambda: webbrowser.open(self.live_local_url))
+        self.live_browser_btn.pack(side="left")
+        self.live_url_more = self._hint(t2, "", 330)
+        self.live_url_more.pack(anchor="w")
 
-        c2 = self._card(self.live_pi, "②  녹화")
-        c2.grid(row=1, column=0, sticky="we", pady=(0, 8))
-        nr = ttk.Frame(c2)
-        nr.grid(row=0, column=0, sticky="w")
-        ttk.Label(nr, text="녹화 이름").pack(side="left")
+        t3 = self._card(tiles, "핸드폰 센서 · 선택")
+        t3.grid(row=0, column=2, sticky="nswe", padx=(6, 0))
+        ttk.Label(t3, textvariable=self.phone_state, wraplength=300, justify="left").pack(anchor="w")
+        ttk.Button(t3, text="센서 연결…", command=lambda: self.goto(self.tabphone)).pack(anchor="w", pady=(4, 0))
+
+        # 가운데: 실시간 지도 + 아래 녹화 버튼
+        mapf = ttk.Frame(page)
+        mapf.grid(row=2, column=0, sticky="nsew")
+        mapf.rowconfigure(0, weight=1)
+        mapf.columnconfigure(0, weight=1)
+        self.live_ready = False
+        self.map_busy = False
+        self._map_reset()
+        self.map_cv = tk.Canvas(mapf, background=MAP_BG, highlightthickness=0, height=300)
+        self.map_cv.grid(row=0, column=0, sticky="nsew")
+        self.map_cv.bind("<Configure>", lambda e: self._map_redraw(refit=True))
+
+        self.rec_bar_pi = ttk.Frame(mapf, padding=(0, 8))
+        self.rec_bar_pi.grid(row=1, column=0, sticky="we")
+        ttk.Label(self.rec_bar_pi, text="녹화 이름").pack(side="left")
         self.live_name = tk.StringVar(value="walk20")
-        ttk.Entry(nr, textvariable=self.live_name, width=14, font=self.bold_font).pack(side="left", padx=6)
-        self._hint(nr, "영어·숫자만. 끝나면 번호가 저절로 1 올라가요").pack(side="left")
-        pb = ttk.Frame(c2)
-        pb.grid(row=1, column=0, sticky="w", pady=(8, 4))
-        self.pi_start_btn = ttk.Button(pb, text="●  녹화 시작", style="Big.TButton", command=self.pi_start,
+        ttk.Entry(self.rec_bar_pi, textvariable=self.live_name, width=12, font=self.bold_font).pack(side="left", padx=6)
+        self.pi_start_btn = ttk.Button(self.rec_bar_pi, text="●  녹화 시작", style="Big.TButton", command=self.pi_start,
                                        state="disabled")
-        self.pi_start_btn.pack(side="left")
-        self.pi_stop_btn = ttk.Button(pb, text="■  녹화 끝", style="Big.TButton", command=self.pi_stop,
+        self.pi_start_btn.pack(side="left", padx=(6, 0))
+        self.pi_stop_btn = ttk.Button(self.rec_bar_pi, text="■  녹화 끝", style="Big.TButton", command=self.pi_stop,
                                       state="disabled")
         self.pi_stop_btn.pack(side="left", padx=8)
-        self.pi_state = ttk.Label(c2, text="", font=self.big_font, foreground="#777")
-        self.pi_state.grid(row=2, column=0, sticky="w")
-        self._hint(c2, "첫 점이 뜬 뒤 3초까지 정지 → 천천히 걷기. 2D는 수평, 3D는 처음부터 기울여요. "
-                   "실시간 지도와 브라우저는 저절로 켜져요.").grid(row=3, column=0, sticky="w")
+        self.pi_state = ttk.Label(self.rec_bar_pi, text="", font=self.big_font, foreground="#777")
+        self.pi_state.pack(side="left", padx=8)
 
-        phone = ttk.Frame(c2)
-        phone.grid(row=4, column=0, sticky="w", pady=(4, 0))
-        ttk.Button(phone, text="스마트폰 센서", command=lambda: self.nb.select(self.tabphone)).pack(side="left")
-        ttk.Label(phone, textvariable=self.phone_state, wraplength=290).pack(side="left", padx=6)
+        self.rec_bar_rp = ttk.Frame(mapf, padding=(0, 8))
+        self.rec_bar_rp.grid(row=1, column=0, sticky="we")
+        self.live_start_btn = ttk.Button(self.rec_bar_rp, text="▶  재생 시작", style="Big.TButton",
+                                         command=self.live_start)
+        self.live_start_btn.pack(side="left")
+        self.live_stop_btn = ttk.Button(self.rec_bar_rp, text="■  재생 끝", style="Big.TButton", command=self.live_stop,
+                                        state="disabled")
+        self.live_stop_btn.pack(side="left", padx=8)
 
-        c3 = self._card(self.live_pi, "③  녹화 파일")
-        c3.grid(row=2, column=0, sticky="we", pady=(0, 8))
-        self.pi_saved = ttk.Label(c3, text="[녹화 끝]을 누르면 녹화 파일이 노트북 data/ 로 저절로 들어와요.",
-                                  foreground="#666")
-        self.pi_saved.grid(row=0, column=0, sticky="w")
-        fb = ttk.Frame(c3)
-        fb.grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.go2d_btn = ttk.Button(fb, text="이 파일로 깨끗한 2D 지도 만들기 →", command=self.go_2d, state="disabled")
-        self.go2d_btn.pack(side="left")
-        self.go3d_btn = ttk.Button(c3, text="한 번 걸은 녹화로 3D 만들기 →",
-                                   command=self.go_3d, state="disabled")
-        self.go3d_btn.grid(row=2, column=0, sticky="w", pady=(6, 0))
-        self.pi_files_btn = ttk.Button(fb, text="파이에 있는 다른 녹화 가져오기…", command=self.pi_pick_files,
+        # 오른쪽 칸
+        side = ttk.Frame(page, width=300)
+        side.grid(row=2, column=1, sticky="ns", padx=(12, 0))
+        self.live_pi = self._card(side, "방금 녹화한 파일")
+        self.live_pi.pack(fill="x")
+        self.pi_saved = ttk.Label(self.live_pi, text="[■ 녹화 끝]을 누르면 녹화 파일이 노트북 data/ 로 저절로 들어와요.",
+                                  foreground="#666", wraplength=270, justify="left")
+        self.pi_saved.pack(anchor="w")
+        self.go2d_btn = ttk.Button(self.live_pi, text="깨끗한 2D 지도 만들기", style="Run.TButton", command=self.go_2d,
+                                   state="disabled")
+        self.go2d_btn.pack(fill="x", pady=(8, 0))
+        self.go3d_btn = ttk.Button(self.live_pi, text="한 번 걸은 녹화로 3D 만들기", command=self.go_3d, state="disabled")
+        self.go3d_btn.pack(fill="x", pady=(6, 0))
+        self.pi_files_btn = ttk.Button(self.live_pi, text="파이에 있는 다른 녹화 가져오기…", command=self.pi_pick_files,
                                        state="disabled")
-        self.pi_files_btn.pack(side="left", padx=8)
+        self.pi_files_btn.pack(fill="x", pady=(6, 0))
+
+        self.live_rp = self._card(side, "재생할 녹화")
+        self.live_rp.pack(fill="x")
+        self.live_rp.columnconfigure(1, weight=1)
+        self.live_file = tk.StringVar(value="recordings/walk17.csv")
+        self._file_row(self.live_rp, 0, "파일", self.live_file, self._recordings,
+                       [("녹화 파일", "*.csv"), ("모든 파일", "*.*")], width=16)
+        self.live_loop = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.live_rp, text="끝나면 처음부터 반복 (부스용)", variable=self.live_loop).grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        sp = ttk.Frame(self.live_rp)
+        sp.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        ttk.Label(sp, text="재생 속도 ×").pack(side="left")
+        self.live_speed = tk.StringVar(value="1")
+        ttk.Entry(sp, textvariable=self.live_speed, width=5).pack(side="left")
+        self._hint(self.live_rp, "장비에 문제가 있을 때 예전 녹화를 실제 속도로 다시 보여줘요.", 270).grid(
+            row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        self.rec_steps = self._hint(side, "", 280)
+        self.rec_steps.pack(anchor="w", pady=(12, 0))
+        self.live_off_btn = ttk.Button(side, text="실시간 지도 끄기", command=self.live_stop, state="disabled")
+        self.live_off_btn.pack(anchor="w", pady=(10, 0))
+        adv = Collapsible(side, "고급 옵션")
+        adv.pack(fill="x", pady=(8, 0))
+        ttk.Label(adv.body, text="몸에 가린 각도 (°)").pack(anchor="w")
+        bl = ttk.Frame(adv.body)
+        bl.pack(anchor="w")
+        self.live_blind = (tk.StringVar(), tk.StringVar())
+        ttk.Entry(bl, textvariable=self.live_blind[0], width=6).pack(side="left")
+        ttk.Label(bl, text=" ~ ").pack(side="left")
+        ttk.Entry(bl, textvariable=self.live_blind[1], width=6).pack(side="left")
+        self._hint(adv.body, "가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요", 260).pack(anchor="w")
 
         self.live_picmd = tk.StringVar()
         self.live_name.trace_add("write", lambda *_: self._update_picmd())
@@ -773,68 +1121,159 @@ class App:
         self.pi_note = ""
         self.pi_recording = False
         self.pi_ok = False
-
-        # ---- 녹화 재생 모드
-        self.live_rp = ttk.Frame(f)
-        self.live_rp.grid(row=3, column=0, sticky="we")
-        self.live_rp.columnconfigure(0, weight=1)
-        r1 = self._card(self.live_rp, "①  재생할 녹화")
-        r1.grid(row=0, column=0, sticky="we", pady=(0, 8))
-        r1.columnconfigure(1, weight=1)
-        self.live_file = tk.StringVar(value="recordings/walk17.csv")
-        self._file_row(r1, 0, "녹화 파일", self.live_file, self._recordings,
-                       [("녹화 파일", "*.csv"), ("모든 파일", "*.*")])
-        opt = ttk.Frame(r1)
-        opt.grid(row=1, column=1, columnspan=2, sticky="w")
-        self.live_loop = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opt, text="끝나면 처음부터 반복 (부스용)", variable=self.live_loop).pack(side="left")
-        ttk.Label(opt, text="     재생 속도 ×").pack(side="left")
-        self.live_speed = tk.StringVar(value="1")
-        ttk.Entry(opt, textvariable=self.live_speed, width=5).pack(side="left")
-        self.live_start_btn = ttk.Button(r1, text="▶  재생 시작", style="Big.TButton", command=self.live_start)
-        self.live_start_btn.grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
-        self._hint(r1, "장비에 문제가 있을 때 예전 녹화를 실제 속도로 다시 재생해서 같은 화면을 보여줘요.").grid(
-            row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
-
-        # ---- 공통: 화면 보기
-        cv = self._card(f, "화면 보기 (노트북·핸드폰)")
-        cv.grid(row=4, column=0, sticky="we", pady=(0, 8))
-        cv.columnconfigure(1, weight=1)
-        self.live_state = ttk.Label(cv, text="실시간 지도 꺼져 있음", font=self.bold_font, foreground="#777")
-        self.live_state.grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(cv, text="핸드폰 주소").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.live_url = tk.StringVar(value="(켜면 나와요)")
-        ttk.Entry(cv, textvariable=self.live_url, state="readonly", font=self.big_font).grid(
-            row=1, column=1, sticky="we", padx=6, pady=(6, 0))
-        ttk.Button(cv, text="복사", command=lambda: self._copy(self.live_url.get())).grid(row=1, column=2, pady=(6, 0))
-        self.live_url_more = self._hint(cv, "")
-        self.live_url_more.grid(row=2, column=1, columnspan=2, sticky="w")
-        vb = ttk.Frame(cv)
-        vb.grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        self.live_browser_btn = ttk.Button(vb, text="노트북 브라우저로 보기", state="disabled",
-                                           command=lambda: webbrowser.open(self.live_local_url))
-        self.live_browser_btn.pack(side="left")
-        self.live_stop_btn = ttk.Button(vb, text="실시간 지도 끄기", command=self.live_stop, state="disabled")
-        self.live_stop_btn.pack(side="left", padx=8)
-        self._hint(cv, "핸드폰은 노트북 핫스팟에 연결한 뒤(모바일 데이터 말고) 이 주소를 브라우저에 입력해요.").grid(
-            row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
-
-        # ---- 고급 옵션
-        adv = Collapsible(f, "고급 옵션")
-        adv.grid(row=5, column=0, sticky="we")
-        bl = ttk.Frame(adv.body)
-        bl.pack(anchor="w")
-        ttk.Label(bl, text="몸에 가린 각도 (°)").pack(side="left")
-        self.live_blind = (tk.StringVar(), tk.StringVar())
-        ttk.Entry(bl, textvariable=self.live_blind[0], width=6).pack(side="left", padx=(6, 0))
-        ttk.Label(bl, text=" ~ ").pack(side="left")
-        ttk.Entry(bl, textvariable=self.live_blind[1], width=6).pack(side="left")
-        self._hint(bl, "   가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요").pack(side="left")
-
         self.live_local_url = "http://localhost:8000"
         self.setup_win = None
         self._live_mode_changed()
-        return sf
+        return page
+
+    # ---------------- 녹화 화면의 지도 그리기 (live2d.py의 /state.json을 0.5초마다 받아 옴)
+    def _map_reset(self):
+        self.map_sid = 0
+        self.map_pts = []
+        self.map_traj = []
+        self.map_last = None
+        self.map_view = None
+        self.map_fail = 0
+
+    def _map_tick(self):
+        if self.closing:
+            return
+        if self.live_proc is not None and self.live_ready and not self.map_busy and self.page == "record":
+            self.map_busy = True
+            url = (f"{self.live_local_url}/state.json?sid={self.map_sid}"
+                   f"&m={len(self.map_pts)}&p={len(self.map_traj)}")
+
+            def fetch():
+                with urllib.request.urlopen(url, timeout=2) as r:
+                    return json.loads(r.read().decode("utf-8"))
+            self._bg(fetch, self._map_update)
+        self.root.after(500, self._map_tick)
+
+    def _map_update(self, st):
+        self.map_busy = False
+        if self.live_proc is None:
+            return
+        if isinstance(st, Exception):
+            self.map_fail += 1
+            if self.map_fail == 4:
+                self._map_status("노트북 실시간 지도와 연결이 안 돼요 — 녹화는 파이에서 계속돼요", MAP_DIM, "")
+            return
+        self.map_fail = 0
+        refit = False
+        if st.get("sid") != self.map_sid:
+            self._map_reset()
+            self.map_sid = st.get("sid")
+            refit = True
+        new = []
+        if st.get("map0") == len(self.map_pts):
+            new = [tuple(p) for p in st.get("map") or []]
+            self.map_pts.extend(new)
+        else:
+            self.map_pts, refit = [], True
+        if st.get("traj0") == len(self.map_traj):
+            self.map_traj.extend(st.get("traj") or [])
+        else:
+            self.map_traj, refit = [], True
+        self.map_last = st
+        if refit or self.map_view is None or self._map_outside(new + [tuple(p[:2]) for p in self.map_traj[-3:]]):
+            self._map_redraw(refit=True)
+        else:
+            self._map_draw_points(new)
+            self._map_draw_path()
+            self._map_draw_status()
+
+    def _map_xy(self, x, y):
+        cx, cy, k = self.map_view
+        w, h = self.map_cv.winfo_width(), self.map_cv.winfo_height()
+        return w / 2 + (x - cx) * k, h / 2 + 16 - (y - cy) * k
+
+    def _map_outside(self, pts):
+        w, h = self.map_cv.winfo_width(), self.map_cv.winfo_height()
+        for x, y in pts:
+            sx, sy = self._map_xy(x, y)
+            if not (10 < sx < w - 10 and 52 < sy < h - 10):
+                return True
+        return False
+
+    def _map_fit(self):
+        w, h = max(self.map_cv.winfo_width(), 60), max(self.map_cv.winfo_height(), 60)
+        pts = self.map_pts + [tuple(p[:2]) for p in self.map_traj]
+        if not pts:
+            self.map_view = (0.0, 0.0, min(w, h) / 800)  # 처음에는 8 m 정도 보이게
+            return
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        dx, dy = max(max(xs) - min(xs), 300), max(max(ys) - min(ys), 300)
+        k = 0.85 * min((w - 40) / dx, (h - 80) / dy)  # 조금 여유를 둬서 자주 다시 맞추지 않게
+        self.map_view = ((max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2, k)
+
+    def _map_redraw(self, refit=False):
+        if not hasattr(self, "map_cv"):
+            return
+        cv = self.map_cv
+        cv.delete("all")
+        w, h = cv.winfo_width(), cv.winfo_height()
+        if self.live_proc is None:
+            msg = ("[▶ 재생 시작]을 누르면 지도가 그려져요" if self.live_mode.get() == "replay"
+                   else "실시간 지도가 꺼져 있어요\n[● 녹화 시작]을 누르면 저절로 켜져요")
+            cv.create_text(w / 2, h / 2, text=msg, fill=MAP_DIM, font=self.big_font, justify="center")
+            return
+        if refit or self.map_view is None:
+            self._map_fit()
+        self._map_draw_points(self.map_pts)
+        self._map_draw_path()
+        self._map_draw_status()
+
+    def _map_draw_points(self, pts):
+        cv = self.map_cv
+        for x, y in pts:
+            sx, sy = self._map_xy(x, y)
+            cv.create_rectangle(sx - 1, sy - 1, sx + 1, sy + 1, fill=MAP_PT, outline="", tags="pt")
+        cv.tag_raise("path")
+        cv.tag_raise("status")
+
+    def _map_draw_path(self):
+        cv = self.map_cv
+        cv.delete("path")
+        xy = [c for p in self.map_traj for c in self._map_xy(p[0], p[1])]
+        if len(xy) >= 4:
+            cv.create_line(*xy, fill=MAP_PATH, width=2, tags="path")
+        pose = self.map_last and self.map_last.get("pose")
+        if pose:
+            sx, sy = self._map_xy(pose[0] * 100, pose[1] * 100)
+            a = math.radians(pose[2])
+            cv.create_line(sx, sy, sx + 18 * math.cos(a), sy - 18 * math.sin(a), fill=MAP_PATH, width=3, tags="path")
+            cv.create_oval(sx - 6, sy - 6, sx + 6, sy + 6, fill=MAP_PATH, outline="", tags="path")
+
+    def _map_draw_status(self):
+        st = self.map_last
+        if not st:
+            self._map_status("실시간 지도 켜는 중…", MAP_DIM, "")
+            return
+        replay = st.get("source") == "replay"
+        age = st.get("rx_age")
+        if age is None:
+            msg, col = ("재생 준비 중" if replay else "라이다 기다리는 중 — [● 녹화 시작]을 눌러요"), MAP_DIM
+        elif age > 2:
+            msg, col = ("재생 끝" if replay else "측정값이 안 와요 — 파이 녹화가 멈췄거나 와이파이가 끊겼어요"), MAP_DIM
+        elif (st.get("lost_run") or 0) >= 10:
+            msg, col = "위치를 놓쳤어요 — 왔던 길로 천천히 돌아가 보세요", MAP_BAD
+        else:
+            score = st.get("score") or 0
+            t = st.get("t") or 0
+            msg = f"지도 그리는 중 · {int(t // 60)}:{int(t % 60):02d} · 일치율 {round(score * 100)}%"
+            col = "#7BD88F" if score >= 0.7 else MAP_PATH if score >= 0.35 else MAP_BAD
+            if score < 0.7:
+                msg += " — 천천히"
+        src = f"녹화 재생: {st.get('replay_name')}" if replay else "실시간 (파이에서 받는 중)"
+        self._map_status(msg, col, f"{src} · 지도 점 {st.get('n_map', 0)}개 · 위치 놓친 바퀴 {st.get('n_lost', 0)}개")
+
+    def _map_status(self, msg, color, sub):
+        cv = self.map_cv
+        cv.delete("status")
+        cv.create_text(16, 12, anchor="nw", text=msg, fill=color, font=self.big_font, tags="status")
+        if sub:
+            cv.create_text(16, 38, anchor="nw", text=sub, fill=MAP_DIM, tags="status")
 
     def _on_mode_click(self):
         """모드를 바꿀 때: 켜져 있는 것이 있으면 먼저 끌지 물어봄 (재생이 켜진 채로 헷갈리지 않게)"""
@@ -858,12 +1297,12 @@ class App:
         self.single3d.set(True)
         self._switch_3d()
         self.file3d.set(self.pi_note)
-        self.nb.select(self.tab3d)
+        self.goto(self.tab3d)
 
     def go_2d(self):
         if self.form2d_main is None:
             return
-        self.nb.select(self.tab2d)
+        self.goto(self.tab2d)
         enabled, phone, _ = self.imu_fields["2d"]
         if phone.get() and not enabled.get():
             use = messagebox.askyesnocancel("2D 지도", "연결된 스마트폰 기록으로 회전을 보정할까요?\n"
@@ -927,7 +1366,7 @@ class App:
         s5 = self._card(f, "5  핸드폰 연결")
         s5.grid(row=5, column=0, sticky="we", pady=(0, 8))
         self._hint(s5, "핸드폰 와이파이를 노트북 핫스팟에 연결해요. 모바일 데이터는 꺼 두면 헷갈리지 않아요.\n"
-                   "주소는 실시간 지도를 켜면 '화면 보기' 칸에 나와요.", 560).pack(anchor="w")
+                   "주소는 녹화 화면의 '핸드폰으로 지도 보기' 칸에 나와요.", 560).pack(anchor="w")
 
         s6 = self._card(f, "파이 관리 (필요할 때만)")
         s6.grid(row=6, column=0, sticky="we", pady=(0, 8))
@@ -943,7 +1382,7 @@ class App:
         ttk.Button(s6, text="실시간 지도만 켜기", command=self._live_only).grid(row=3, column=0, columnspan=3,
                                                                        sticky="w", pady=(6, 0))
         self._hint(s6, "버튼이 안 될 때: [실시간 지도만 켜기] → ssh로 파이에 접속해서 직접 명령을 붙여 넣기 → "
-                   "끝낼 때 Ctrl + C. 녹화 파일은 메인 화면 ③의 [파이에 있는 다른 녹화 가져오기…]나 scp로 가져와요.",
+                   "끝낼 때 Ctrl + C. 녹화 파일은 녹화 목록의 [파이에서 가져오기…]나 scp로 가져와요.",
                    560).grid(row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
         ttk.Button(f, text="닫기", command=w.destroy).grid(row=7, column=0, sticky="e", pady=(4, 0))
@@ -981,7 +1420,7 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def _pi_poll_loop(self):
-        """1.5초마다 파이 상태 확인 (실시간 지도 탭이 '라즈베리파이'일 때만)"""
+        """1.5초마다 파이 상태 확인 (녹화 화면이 '라즈베리파이로 측정'일 때만)"""
         import time
         while not self.closing:
             if self.live_mode_cache == "live":
@@ -1002,6 +1441,7 @@ class App:
 
     def _set_conn(self, text, color, hint):
         self.pi_conn.configure(text=text, foreground=color)
+        self.hdr_pi.configure(text=text, foreground=color)
         self.pi_conn_hint.configure(text=hint)
         if self.setup_win is not None and self.setup_win.winfo_exists():
             self.setup_conn.configure(text=text, foreground=color)
@@ -1012,7 +1452,7 @@ class App:
             self.pi_ok = False
             self._set_conn("● 파이 연결 안 됨", ERR_FG,
                            f"파이 전원과 핫스팟 연결을 확인하세요 (주소 {host}). "
-                           "처음이면 오른쪽 위 [처음 설정 (한 번만)…]을 눌러요.")
+                           "처음이면 맨 위 [처음 설정…]을 눌러요.")
             self.pi_state.configure(text="")
             self._pi_buttons(False, False, False, False)
             return
@@ -1025,6 +1465,9 @@ class App:
             for ln in st["lines"]:
                 if ln.strip():
                     self.log("[파이] " + ln)
+        if st["recording"] != self.pi_recording and self.page == "home":
+            self.pi_recording = st["recording"]
+            self.refresh_home()
         self.pi_recording = st["recording"]
         busy = st.get("updating") or self.pi_busy
         self._pi_buttons(start=not (self.pi_recording or busy), stop=self.pi_recording and not self.pi_busy,
@@ -1116,7 +1559,7 @@ class App:
             if pairing and pairing[0] and not isinstance(res, Exception) and not res[1]:
                 try:
                     phyphox.pair(res[0], *pairing)
-                    self.log(f"[스마트폰] 시간 연결 완료 · {pairing[0]} · 지도 탭에서 보정을 선택하세요.", "ok")
+                    self.log(f"[스마트폰] 시간 연결 완료 · {pairing[0]} · 2D·3D를 만들 때 보정을 선택하세요.", "ok")
                 except (OSError, ValueError, KeyError, TypeError) as e:
                     self.log(f"[스마트폰] 자동 시간 연결 실패 · {e}", "warn")
             self._pi_downloaded(res)
@@ -1139,7 +1582,10 @@ class App:
         self.go2d_btn.configure(state="normal" if self.form2d_main is not None else "disabled")
         if self.form2d_main is not None:
             self.file2d.set(rel(path))
-            self.log("2D 지도 탭에 이 파일을 채웠어요 → [2D 지도 만들기]로 깨끗한 지도를 만들 수 있어요", "ok")
+            self.log("[깨끗한 2D 지도 만들기]를 누르거나 녹화 목록에서 이 파일을 골라요", "ok")
+        self.home_path = path  # 목록으로 돌아가면 방금 받은 파일이 골라져 있게
+        if self.page == "home":
+            self.refresh_home(select=path)
 
     def pi_pick_files(self):
         def got(res):
@@ -1226,27 +1672,26 @@ class App:
 
     def _live_mode_changed(self):
         self.live_mode_cache = self.live_mode.get()
-        if self.live_mode.get() == "live":
-            self.live_rp.grid_remove()
-            self.live_pi.grid()
-        else:
-            self.live_pi.grid_remove()
-            self.live_rp.grid()
-        if self.live_mode.get() == "live":
-            steps = ("1. 노트북 핫스팟 켜기 → 파이 전원 켜기\n"
-                     "2. ① 파이 연결이 '● 파이 연결됨'인지 확인\n"
-                     "3. ② [● 녹화 시작] → 첫 점이 뜬 뒤 3초까지 가만히 → 천천히 걷기\n"
-                     "4. 핸드폰은 '화면 보기'의 주소로 접속\n"
-                     "5. [■ 녹화 끝] → 파일이 data/ 로 들어옴\n"
-                     "6. ③ [깨끗한 2D 지도 만들기]\n\n"
-                     "처음이면 탭 오른쪽 위 [처음 설정 (한 번만)…]부터 하세요.\n"
+        live = self.live_mode.get() == "live"
+        for w in (self.live_pi, self.live_rp):
+            w.pack_forget()
+        (self.live_pi if live else self.live_rp).pack(fill="x", before=self.rec_steps)
+        (self.rec_bar_rp if live else self.rec_bar_pi).grid_remove()
+        (self.rec_bar_pi if live else self.rec_bar_rp).grid()
+        if live:
+            steps = ("순서\n"
+                     "1. 왼쪽 위 파이 칸이 '● 파이 연결됨'인지 확인\n"
+                     "2. [● 녹화 시작] → 첫 점이 뜬 뒤 3초 가만히 → 천천히 걷기\n"
+                     "3. [■ 녹화 끝] → 파일이 저절로 들어와요\n\n"
                      "와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요.")
         else:
-            steps = ("1. 재생할 녹화 고르기 (walk17이 가장 잘 된 녹화)\n"
-                     "2. [▶ 재생 시작] → 노트북 브라우저가 열려요\n"
-                     "3. 핸드폰은 '화면 보기'의 주소로 접속\n"
-                     "4. 다른 녹화로 바꾸려면 [실시간 지도 끄기] 후 다시 시작")
-        self._set_preview(self.tablive if hasattr(self, "tablive") else None, None, "오늘 순서", steps)
+            self._set_conn("○ 파이 안 씀 (녹화 재생)", "#777", "라이다 없이 예전 녹화를 다시 보여줘요.")
+            steps = ("순서\n"
+                     "1. 재생할 녹화 고르기 (walk17이 가장 잘 된 녹화)\n"
+                     "2. [▶ 재생 시작]\n"
+                     "3. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작")
+        self.rec_steps.configure(text=steps)
+        self._map_redraw()
 
     def live_start(self):
         if self.live_proc is not None:
@@ -1296,7 +1741,10 @@ class App:
             self.log(f"실행할 수 없어요: {e}", "err")
             return
         self.live_proc = proc
-        self.live_open_browser = True
+        self.live_open_browser = False  # 지도는 녹화 화면 안에 그려요. 브라우저는 [노트북에서] 버튼으로
+        self.live_ready = False
+        self._map_reset()
+        self._map_redraw()
         self.live_url.set("(준비 중…)")
         self.live_url_more.configure(text="")
         self.live_urls = []
@@ -1313,6 +1761,7 @@ class App:
     def _live_buttons(self, on):
         self.live_start_btn.configure(state="disabled" if on else "normal")
         self.live_stop_btn.configure(state="normal" if on else "disabled")
+        self.live_off_btn.configure(state="normal" if on else "disabled")
         self.live_browser_btn.configure(state="normal" if on else "disabled")
 
     def _live_line(self, line):
@@ -1324,11 +1773,14 @@ class App:
                 if self.anchor_session == session:
                     self.anchors.setdefault(int(n), (float(t), float(received)))
             return
+        if "Ctrl + C" in line and "끝내려면" in line:  # 명령 창용 안내라 GUI에서는 빼요
+            return
         self.log(line)
         m = re.search(r"노트북: (http://\S+)", line)
         if m:
             self.live_local_url = m.group(1)
-            src = "● 녹화 재생 중" if self.live_mode.get() == "replay" else "● 실시간 지도 켜짐 — 파이 측정값 기다리는 중"
+            self.live_ready = True
+            src = "● 녹화 재생 중" if self.live_mode.get() == "replay" else "● 켜짐 — 파이 측정값 기다리는 중"
             self.live_state.configure(text=src, foreground="#1b7a1b")
             if self.live_open_browser:
                 self.live_open_browser = False
@@ -1340,12 +1792,14 @@ class App:
             if len(self.live_urls) > 1:
                 self.live_url_more.configure(text="안 되면: " + ", ".join(self.live_urls[1:]))
         if "새 녹화 받는 중" in line:
-            self.live_state.configure(text="● 파이에서 받는 중 — 지도 그리는 중", foreground="#1b7a1b")
+            self.live_state.configure(text="● 파이에서 받는 중", foreground="#1b7a1b")
 
     def _live_end(self, code):
         self.live_proc = None
+        self.live_ready = False
         self._live_buttons(False)
-        self.live_state.configure(text="실시간 지도 꺼져 있음", foreground="#777")
+        self._map_redraw()
+        self.live_state.configure(text="꺼져 있음", foreground="#777")
         self.live_url.set("(켜면 나와요)")
         self.live_url_more.configure(text="")
         if code not in (0, None) and code > 0:
@@ -1684,7 +2138,7 @@ class App:
         if not single and (not poses or not os.path.isfile(absp(poses))):
             messagebox.showwarning("위치(경로) 파일",
                                    "위치(경로) 파일(*_traj.csv)을 골라 주세요.\n"
-                                   "없으면 2D 탭에서 같은 코스를 수평으로 걸은 녹화로 먼저 지도를 만드세요.",
+                                   "없으면 2D 지도 화면에서 같은 코스를 수평으로 걸은 녹화로 먼저 지도를 만드세요.",
                                    parent=self.root)
             return
         try:
@@ -1813,6 +2267,10 @@ class App:
 
     def _on_tab(self, _e=None):
         cur = self.nb.select()
+        titles = {str(self.tab2d): "2D 지도 만들기", str(self.tab3d): "3D 만들기",
+                  str(self.tabres): "모든 결과 파일", str(self.tabphone): "스마트폰 센서"}
+        self.work_title.configure(text=titles.get(cur, ""))
+        self.work_back_btn.configure(text="← 녹화 화면" if self.work_back == "record" else "← 녹화 목록")
         if cur == str(self.tabres):
             self.refresh_results()
         self.preview.show(*self.tab_preview.get(cur, (None, "", "")))
@@ -1826,11 +2284,16 @@ class App:
         t.insert("end", text + "\n", tag or ())
         t.see("end")
         t.configure(state="disabled")
+        if text.strip():
+            self.log_last.configure(text=text.strip()[:140], foreground=ERR_FG if tag == "err" else "#555")
+        if tag == "err" and not self.log_open:
+            self.toggle_log(True)
 
     def clear_log(self):
         self.logtext.configure(state="normal")
         self.logtext.delete("1.0", "end")
         self.logtext.configure(state="disabled")
+        self.log_last.configure(text="")
 
     # ------------------------------------------------ 실행기 (별도 스레드)
     def _set_busy(self, busy, text=""):
@@ -1845,6 +2308,7 @@ class App:
             return
         self.run_lines = []
         self._set_busy(True, "실행 중…")
+        self.toggle_log(True)  # 진행 상황이 보이게
 
         def emit(line):
             self.q.put(("line", line))

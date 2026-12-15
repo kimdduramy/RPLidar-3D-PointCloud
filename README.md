@@ -5,7 +5,7 @@
 > **처음 해보는 사람은 → [걸으면서 2D 지도 만들기 — 실행 단계](docs/RUN_2D.md)부터 보세요.**
 > 노트북에서 명령어 없이 하려면 저장소 폴더의 **`run_gui.bat`**을 더블클릭하세요.
 > **걸으면서 핸드폰으로 지도가 그려지는 걸 보려면 → [실시간 2D 지도](docs/RUN_LIVE.md)** (`run_live.bat`)
-> **[스마트폰 센서 기록과 2D·3D 보정](docs/PHONE.md)** · 기존 GUI에서 업데이트 후 다시 열기 → 스마트폰 센서 탭 · [GUI 시행착오와 변경 순서](docs/LOG.md)
+> **[스마트폰 센서 기록과 2D·3D 보정](docs/PHONE.md)** · GUI에서 업데이트 후 다시 열기 → 녹화 화면의 [센서 연결…] · [GUI 시행착오와 변경 순서](docs/LOG.md)
 > 설계서(Claude Code용): 1단계 [통합 GUI](docs/GUI_DESIGN.md) · 2단계 [실시간 확인 + AI 품질 검사](docs/STAGE2_REALTIME_AI.md)
 > 실제 관측 데이터는 [recordings/](recordings/README.md), 문제와 해결 기록은 [시행착오 기록](docs/LOG.md), 첫 3D 결과는 [3D 뷰어 (돌려 보기)](https://raw.githack.com/kimdduramy/rplidar-3d-pointcloud/main/docs/3d/walk11.html)에 있어요.
 

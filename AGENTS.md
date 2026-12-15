@@ -8,7 +8,7 @@
 
 - `README.md` — 폴더 구성
 - `docs/LOG.md` — 실제로 겪은 문제와 해결 (같은 실수를 반복하지 않기 위해)
-- `docs/RUN_LIVE.md` — 실시간 2D 지도 (파이 → 노트북 → 핸드폰, GUI 첫 탭)
+- `docs/RUN_LIVE.md` — 실시간 2D 지도 (파이 → 노트북 → 핸드폰, GUI의 [새 녹화 시작] 화면)
 - `docs/GUI_DESIGN.md` — 1단계: 지금 만들 통합 GUI 설계서 (구현 순서와 테스트 포함)
 - `docs/STAGE2_REALTIME_AI.md` — 2단계: 실시간 매핑 확인 + AI 결측·이상치 검사 + 재측정 안내 (1단계 끝난 뒤)
 
