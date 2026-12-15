@@ -176,9 +176,35 @@ class Motion:
             self.pitch = np.arcsin(np.clip(-up[:, 1], -1, 1))
             self.roll = np.arctan2(-up[:, 0], up[:, 2])
             omega = np.sum(rate * up, axis=1)
+            if tilted:
+                self._prepare_tracking(rate, at, acc)
         else:
             omega = rate[:, 2]
         self.yaw = cumulative_trapezoid(omega, t, initial=0)
+
+    def _prepare_tracking(self, rate, at, acc):
+        # 폰 앞·왼쪽·위 축에서의 각속도와 가속도를 수평면 기준으로 변환한다.
+        sr, cr = np.sin(self.roll), np.cos(self.roll)
+        sp, cp = np.sin(self.pitch), np.cos(self.pitch)
+        yaw_rate = (-rate[:, 0] * sr + rate[:, 2] * cr) / np.maximum(cp, 0.15)
+        self.heading_rad = cumulative_trapezoid(yaw_rate, self.t, initial=0)
+        x, y, z = [np.interp(self.t, at, col) for col in acc.T]
+        front = cp * y + sp * (-sr * x + cr * z)
+        left = -cr * x - sr * z
+        c, s = np.cos(self.heading_rad), np.sin(self.heading_rad)
+        self.speed_change = cumulative_trapezoid(
+            np.column_stack([c * front - s * left, s * front + c * left]), self.t, axis=0, initial=0)
+
+    def heading(self, t):
+        return np.interp(t, self.t, self.heading_rad)
+
+    def delta_velocity(self, t0, t1, yaw):
+        # 걷다가 흔들린 값이 다음 위치를 크게 밀어내지 않도록 한 바퀴의 영향만 제한한다.
+        dv = np.array([np.interp(t1, self.t, col) - np.interp(t0, self.t, col)
+                       for col in self.speed_change.T])
+        angle = yaw - self.heading(t0)
+        c, s = np.cos(angle), np.sin(angle)
+        return np.array([[c, -s], [s, c]]) @ dv / max(1.0, np.linalg.norm(dv) / 0.35)
 
     def turn(self, start, end):
         return np.interp(end, self.t, self.yaw) - np.interp(start, self.t, self.yaw)
