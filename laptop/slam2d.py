@@ -25,8 +25,8 @@
 import argparse
 import os
 import sys
+from dataclasses import dataclass
 
-import matplotlib.pyplot as plt
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -156,40 +156,53 @@ def icp(src, m, init, iters=25, thr0=0.6, thr1=0.12):
 
 
 # ---------------------------------------------------------------- SLAM
-def run_slam(scans, a, info=None):
-    """info에 리스트를 넘기면 바퀴마다 {'retry': 다시 시도했는지}를 추가 (laptop/quality.py가 씀)"""
-    poses, scores, times = [], [], []
+@dataclass
+class Frame:
+    pose: np.ndarray
+    score: float
+    retry: bool
+    points: np.ndarray
+    walls: np.ndarray
+    updated: bool
+
+
+def iter_slam(scans, a, observe=None):
+    """바퀴마다 Frame 하나를 보낸다. 유효한 점이 부족하면 None을 보낸다.
+    observe는 지도 갱신 전에 세계 좌표의 점을 관찰하고, 추가할 점의 마스크를 돌려준다.
+    """
     map_pts, m = None, None
     last_key = None
-    n_lost = 0
+    prev = None
 
     vel = np.zeros(3)  # 최근 1초당 움직임 (x, y, yaw)
     last_t = None
 
-    for i, (t, th, d) in enumerate(scans):
+    for t, th, d in scans:
         retry = False
         if map_pts is None:  # 첫 바퀴 = 지도의 시작
             pts = scan_to_points(th, d, a)
             t_start = t
             if len(pts) < 30:
+                yield None
                 continue  # 점이 너무 적은 바퀴는 건너뜀
             pose, score = np.zeros(3), 1.0
         else:
             dt = float(np.clip(t - last_t, 0.05, 1.0))
-            c, sn = np.cos(poses[-1][2]), np.sin(poses[-1][2])
+            c, sn = np.cos(prev[2]), np.sin(prev[2])
             v_local = (c * vel[0] + sn * vel[1], -sn * vel[0] + c * vel[1])
             pts = scan_to_points(th, d, a, v_local, vel[2], dt)
             if len(pts) < 30:
+                yield None
                 continue
             max_step = a.max_speed * dt * 1.5          # 사람이 이 시간 동안 움직일 수 있는 최대 거리
             max_turn = np.radians(a.max_turn) * dt * 1.5
 
             def plausible(p):
-                return (np.hypot(*(p[:2] - poses[-1][:2])) <= max_step
-                        and abs(wrap(p[2] - poses[-1][2])) <= max_turn)
+                return (np.hypot(*(p[:2] - prev[:2])) <= max_step
+                        and abs(wrap(p[2] - prev[2])) <= max_turn)
 
             # 예측: 최근처럼 계속 움직였다고 가정
-            guess = poses[-1] + vel * dt
+            guess = prev + vel * dt
             pose, score = icp(pts, m, guess)
 
             # 잘 안 맞았거나, 사람이 못 낼 속도로 튀었으면 방향을 바꿔 가며 다시 시도
@@ -207,35 +220,50 @@ def run_slam(scans, a, info=None):
                     if s2 >= a.min_score:
                         break
                 pose, score = best if best else (guess, 0.0)  # 다 이상하면 예측 위치 사용 (지도에는 안 넣음)
-            if score < a.lost_score:
-                n_lost += 1
 
             # 속도 갱신 (튀는 값에 휘둘리지 않게 천천히 반영)
-            step = pose - poses[-1]
+            step = pose - prev
             step[2] = wrap(step[2])
             vel = 0.5 * vel + 0.5 * step / dt
             if score < a.lost_score:
                 vel *= 0.5  # 위치를 놓쳤으면 "계속 같은 속도로 간다"는 예측을 줄여서 엉뚱하게 멀리 미끄러지지 않게
         last_t = t
 
-        poses.append(pose)
-        scores.append(score)
-        times.append((i, t))
-        if info is not None:
-            info.append({"retry": retry})
-
+        prev = pose
+        world = transform(pts, pose)
+        if observe is not None:
+            keep = observe(t, pose, score, world, m)
+        old_map = map_pts
         # 충분히 움직였고 잘 맞은 바퀴만 지도에 추가
         # 처음 몇 초(가만히 서 있는 동안)는 잘 맞은 바퀴를 모두 지도에 넣어 촘촘하게 시작
         moved = last_key is None or t - t_start <= a.init_sec or (np.hypot(*(pose[:2] - last_key[:2])) > a.key_dist
                                      or abs(wrap(pose[2] - last_key[2])) > np.radians(a.key_deg))
         turning = abs(vel[2]) > np.radians(a.map_turn)  # 빨리 도는 중인 바퀴는 잔상이 생겨서 지도에 안 넣음
         if moved and score >= a.key_score and not turning:
-            new = transform(pts, pose)
+            new = world if observe is None else world[keep]
             map_pts = voxel(new, a.voxel) if map_pts is None else add_to_map(map_pts, new, a.voxel)
             tree = cKDTree(map_pts)
             m = (tree, map_pts, map_normals(map_pts, tree))
             last_key = pose
 
+        yield Frame(pose, score, retry, world, map_pts, old_map is not map_pts)
+
+
+def run_slam(scans, a, info=None):
+    """info에 리스트를 넘기면 바퀴마다 {'retry': 다시 시도했는지}를 추가 (laptop/quality.py가 씀)"""
+    poses, scores, times = [], [], []
+    n_lost = 0
+    map_pts = None
+    for i, frame in enumerate(iter_slam(scans, a)):
+        if frame is None:
+            continue
+        pose, score, map_pts = frame.pose, frame.score, frame.walls
+        poses.append(pose)
+        scores.append(score)
+        times.append((i, scans[i][0]))
+        n_lost += int(score < a.lost_score)
+        if info is not None:
+            info.append({"retry": frame.retry})
         if (i + 1) % 200 == 0:
             print(f"  {i + 1}/{len(scans)}바퀴 | 위치 ({pose[0]:.2f}, {pose[1]:.2f}) m | 일치율 {score * 100:.0f}%")
 
@@ -343,6 +371,7 @@ def main(argv=None):
     np.savetxt(base + "_traj.csv", traj, delimiter=",", header="scan,t_s,x_m,y_m,yaw_deg,score",
                comments="", fmt=["%d", "%.3f", "%.3f", "%.3f", "%.2f", "%.3f"])
 
+    import matplotlib.pyplot as plt
     fig, ax = plt.subplots(figsize=(9, 9))
     ax.scatter(map_pts[:, 0], map_pts[:, 1], s=1, c="black", label="map (walls)")
     sc = ax.scatter(poses[:, 0], poses[:, 1], s=3, c=[t for _, t in times], cmap="viridis")

@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>청미프 · 실시간 2D 지도</title>
+<style>
+*{box-sizing:border-box}
+:root{font-family:"Pretendard","Malgun Gothic","Noto Sans CJK KR",sans-serif;color:#172839;background:#f2f5f8;font-size:14px;letter-spacing:-.025em}
+body{margin:0}
+header, .row, .tools, .brand, .legend, .tag, .group{display:flex;align-items:center}
+header,.row{justify-content:space-between}
+header{height:76px;padding:0 3.4vw;background:white;border-bottom:1px solid #dce3e9}
+.brand{font-size:20px;font-weight:800;gap:12px}
+.brand span{font-size:16px;font-weight:600;border-left:1px solid #dbe2e8;padding-left:16px;margin-left:4px}
+.logo{background:#087d73;color:#fff;padding:6px;width:36px;height:36px;border-radius:11px}
+.tag{padding:6px 11px;border-radius:20px;background:#edf1f6;color:#52667b;font-weight:700;font-size:13px;gap:7px}
+.tag:before,.legend i{display:inline-block;content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.tag.on{background:#dcf7ef;color:#007264}.tag.warn{color:#ad4a15;background:#ffecd9}
+#clock{font:600 18px ui-monospace,monospace;margin-left:16px;letter-spacing:0}
+main{display:grid;grid-template-columns:minmax(0,1fr) 314px;gap:22px;margin:26px auto;width:93.2%;max-width:1720px}
+.card{border:1px solid #dfe5eb;border-radius:18px;background:white;box-shadow:0 3px 10px #1d364709}
+.map{overflow:hidden;display:flex;flex-direction:column}
+.tools{padding:13px 18px 13px 22px;gap:7px}
+h2{margin:0;font-size:17px;letter-spacing:-.04em}
+.tools h2{margin-right:auto}
+button,select{background:white;color:inherit;font:inherit;font-size:14px;cursor:pointer;border:1px solid #d9e0e6;border-radius:9px;padding:8px 12px;font-weight:600;min-height:36px}
+button:hover{background:#eef4f6}button:disabled{opacity:.5;cursor:default}
+button:focus-visible,select:focus-visible{outline:3px solid #4bc8ba}
+#plus,#minus{font:20px Arial;padding:4px;width:36px}
+#save{display:flex;gap:6px;align-items:center}
+.chart{position:relative;flex:1;min-height:max(440px,calc(100dvh - 252px));background:#0f2031}
+canvas{position:absolute;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#cad9e4;text-align:center;font-size:15px;line-height:1.8;pointer-events:none;white-space:pre-line;padding:18px}
+#empty:before{content:"";width:98px;height:98px;margin-bottom:23px;border-radius:50%;background:radial-gradient(circle,#55e3c5 5%,transparent 6% 32%,#55e3c572 33% 34%,transparent 35% 57%,#55e3c544 58% 59%,transparent 60%),conic-gradient(from 30deg,#55e3c545,transparent 28%);border:1px solid #55e3c544}
+#empty[hidden]{display:none}
+.legend{flex-wrap:wrap;justify-content:center;gap:12px 26px;padding:17px 12px;color:#415365;font-size:13px;font-weight:600}
+.legend i{margin-right:7px;vertical-align:1px;width:9px;height:9px}
+.legend .wall{background:#6e8499;border-radius:2px}
+.legend .route{width:18px;height:3px;border-radius:2px;background:#468ffc;vertical-align:4px}
+aside{display:flex;flex-direction:column;gap:16px}
+aside section{padding:21px 22px}
+select{width:100%;height:45px;margin:10px 0 12px;min-width:0}
+label{font-size:14px;color:#485c6f;font-weight:700}
+#action{width:100%;padding:12px;background:#087d73;color:white;font-size:16px;border:0;border-radius:10px}
+#action:hover{background:#09685e}
+#action.stop{background:#c34237}
+#hint, #note, #file{font-size:13px;line-height:1.65;color:#596c7f;word-break:keep-all;overflow-wrap:anywhere;margin:13px 0 0}
+#hint.warn{color:#a64213}#file:empty{display:none}
+.metrics{display:grid;grid-template-columns:1fr 1fr 1fr;margin:17px 0 18px;gap:10px}
+small,.key{color:#617489;font-size:13px}
+.metrics b{display:block;margin-top:5px;font:600 19px ui-monospace,monospace}
+hr{border:none;border-top:1px solid #e5eaef;margin:16px 0}
+.bar{height:6px;background:#ebf0f3;border-radius:5px;overflow:hidden;margin:9px 0 17px}
+#fill{height:100%;background:#179b89;transition:width .15s;width:0}
+#amount{color:#b44b12;font-size:21px}
+.readout{font-weight:700;font-variant-numeric:tabular-nums}
+#note{margin:9px 0 0}
+@media(max-width:920px){
+main{grid-template-columns:1fr;gap:14px;margin:14px auto}
+header{height:60px}.brand{font-size:17px;gap:8px}.brand span{font-size:14px;padding-left:10px}.logo{width:30px;height:30px}
+aside{display:contents}.control{grid-row:1;display:grid;grid-template-columns:1.25fr 1fr;align-items:center;gap:8px 12px}
+.control label{display:none}.control select{margin:0}.control #action{font-size:14px}
+#hint,#file{grid-column:span 2;margin:0}
+aside section{padding:14px 16px}
+.chart{min-height:clamp(280px,46dvh,540px)}.legend{padding:12px 7px;gap:7px 14px;font-size:12px}
+.tools{padding:10px 12px}.tools button{font-size:12px;padding:7px 9px}
+#clock{font-size:15px;margin-left:8px}.tag{font-size:12px;padding:5px 8px}
+.metrics{margin:10px 0}.metrics b{font-size:17px}
+}
+@media(max-width:520px){.brand span{font-size:13px;margin:0}.brand strong{display:none}.brand span{border:0;padding:0}h2{font-size:15px}.tools{gap:5px}#save svg{display:none}.legend i{margin-right:4px}.legend{column-gap:11px}.control{padding:12px}.control select{font-size:13px;padding:5px}.control #action{padding:10px 6px}}
+</style>
+<header>
+<div class="brand"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.3">
+<circle cx="16" cy="16" r="13" opacity=".55"/><circle cx="16" cy="16" r="7" opacity=".8"/><path d="M16 16L28 5"/><circle cx="16" cy="16" r="2" fill="white"/></svg><strong>청미프</strong><span>실시간 2D 지도</span></div>
+<div class="group"><div id="status" class="tag">연결 중</div><div id="clock">00:00</div></div>
+</header>
+<main>
+<section class="map card">
+<div class="tools"><h2>누적 지도</h2>
+<button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button>
+<button id="fit">전체 보기</button><button id="save" disabled><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 2v11m-5-5 5 5 5-5M3 13v4h14v-4"/></svg>PNG 저장</button></div>
+<div class="chart"><canvas id="map" aria-label="지도와 이동 경로"></canvas><div id="empty">서버에 연결하고 있어요</div></div>
+<div class="legend"><span><i class="wall"></i>누적 벽</span><span><i style="background:#14af99"></i>현재 스캔</span><span><i class="route"></i>이동 경로</span><span><i style="background:#246bce"></i>라이다</span><span><i style="background:#fa8138"></i>움직임 후보</span></div>
+</section>
+<aside>
+<section class="card control">
+<label for="source">데이터 입력</label>
+<select id="source" aria-label="데이터 입력" disabled><option value="lidar">라이다 · A1</option><option value="demo">가상 교실</option><option value="walk17">녹화 · walk17</option><option value="walk10">녹화 · walk10</option></select>
+<button id="action" disabled>연결 중</button>
+<p id="hint" role="status"></p><p id="file"></p>
+</section>
+<section class="card">
+<h2>라이다 위치</h2>
+<div class="metrics"><div><small>X (m)</small><b id="x">—</b></div><div><small>Y (m)</small><b id="y">—</b></div><div><small>방향 (°)</small><b id="yaw">—</b></div></div>
+<hr>
+<div class="row"><span class="key">지도 일치율</span><span id="score" class="readout">—</span></div>
+<div class="bar"><div id="fill"></div></div>
+<div class="row"><span class="key">처리한 스캔</span><span id="count" class="readout">0 회</span></div>
+</section>
+<section class="card">
+<div class="row"><h2>움직임 후보</h2><b id="amount">—</b></div>
+<p id="note">비어 있던 곳에서 움직이는 물체를 주황색 점으로 표시해요. 사람과 다른 물체를 구분하지는 못해요.</p>
+</section>
+</aside>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const canvas=$('map'), ctx=canvas.getContext('2d'), source=$('source'), action=$('action')
+const key=location.hash.slice(1)
+let state={}, online=false, initialized=false, busy=false, camera=null, drag=null
+let view={x:0,y:0,s:35}, lastChange=0, stale=false, error=''
+const text=(id,value)=>$(id).textContent=value
+const running=()=>['running','stopping'].includes(state.status)
+const lost=()=>state.count && (state.score==null || state.score<35)
+const fresh=()=>online && !stale && !lost() && !state.map_error && !state.error
+function draw(){
+ const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(devicePixelRatio||1,2)
+ if(!w||!h)return
+ if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){
+  canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)
+ }
+ ctx.setTransform(dpr,0,0,dpr,0,0)
+ ctx.fillStyle='#0e2031';ctx.fillRect(0,0,w,h)
+ const walls=state.walls||[], path=state.path||[]
+ let left=-2,right=2,bottom=-2,top=2
+ for(const set of [walls,path])for(const [u,v] of set){
+  left=Math.min(left,u/100);right=Math.max(right,u/100)
+  bottom=Math.min(bottom,v/100);top=Math.max(top,v/100)
+ }
+ view=camera||{x:(left+right)/2,y:(bottom+top)/2,s:Math.min((w-66)/(right-left),(h-86)/(top-bottom))}
+ const s=view.s, X=x=>w/2+(x-view.x)*s, Y=y=>h/2-(y-view.y)*s
+ const unit=2**Math.round(Math.log2(54/s)), step=s*unit
+ ctx.lineWidth=1;ctx.beginPath()
+ for(let x=X(0)%step;x<w;x+=step){ctx.moveTo(x,0);ctx.lineTo(x,h)}
+ for(let y=Y(0)%step;y<h;y+=step){ctx.moveTo(0,y);ctx.lineTo(w,y)}
+ ctx.strokeStyle='#1c3346';ctx.stroke()
+ function circle(x,y,r,color,stroke){
+  ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.fillStyle=color;ctx.fill()
+  if(stroke){ctx.lineWidth=1.6;ctx.strokeStyle=stroke;ctx.stroke()}
+ }
+ function points(data,size,color){
+  ctx.fillStyle=color
+  for(const [x,y] of data)ctx.fillRect(X(x/100)-size/2,Y(y/100)-size/2,size,size)
+ }
+ points(walls,Math.max(2.4,Math.min(5,s*.048)),'#bcd1df')
+ if(fresh())points(state.scan||[],3.1,'#41e9c6')
+ if(path.length){
+  ctx.strokeStyle='#5b9eff';ctx.lineWidth=2.4;ctx.beginPath()
+  for(const [x,y] of path)ctx.lineTo(X(x/100),Y(y/100))
+  ctx.stroke();circle(X(0),Y(0),4,'#0e2031','#a6cbff')
+  ctx.font='12px sans-serif';ctx.fillStyle='#cadeff';ctx.fillText('시작',X(0)-12,Y(0)+22)
+ }
+ if(state.pose){
+  const [x,y,yaw]=state.pose
+  ctx.save();ctx.translate(X(x),Y(y));ctx.rotate(-yaw*Math.PI/180)
+  circle(0,0,20,'#499aff28')
+  ctx.beginPath();ctx.moveTo(13,0);ctx.lineTo(-9,9);ctx.lineTo(-5,0);ctx.lineTo(-9,-9);ctx.closePath()
+  ctx.fillStyle=fresh()?'#3986fa':'#758394';ctx.fill();ctx.strokeStyle='white';ctx.lineWidth=2;ctx.stroke();ctx.restore()
+ }
+ if(fresh())for(const [x,y] of (state.dots||[])){
+  circle(X(x),Y(y),15,'#ff86252e','#ff973884');circle(X(x),Y(y),6,'#ff8737','#fff1ce')
+ }
+ ctx.fillStyle='#b2c8db';ctx.font='12px sans-serif'
+ ctx.fillText(unit>=1?unit+' m':unit*100+' cm',22,h-29)
+ ctx.fillRect(22,h-19,step,2);ctx.fillRect(22,h-23,2,6);ctx.fillRect(21+step,h-23,2,6)
+ if(state.source&&walls.length){
+  ctx.font='bold 13px sans-serif';ctx.fillStyle='#b5cde0'
+  ctx.fillText(({demo:'가상 교실',lidar:'RPLIDAR A1'})[state.source]||'녹화 · '+state.source,19,27)
+  ctx.font='12px sans-serif';ctx.fillText('+Y ↑   +X →',w-94,h-19)
+ }
+ $('empty').hidden=walls.length>0
+}
+function zoom(factor){
+ camera={...view,s:Math.max(1,Math.min(600,view.s*factor))};draw()
+}
+$('plus').onclick=()=>zoom(1.35)
+$('minus').onclick=()=>zoom(1/1.35)
+$('fit').onclick=()=>{camera=null;draw()}
+canvas.onwheel=e=>{e.preventDefault();zoom(e.deltaY>0?.85:1.18)}
+canvas.onpointerdown=e=>{drag={...view,u:e.clientX,v:e.clientY};canvas.setPointerCapture(e.pointerId)}
+canvas.onpointermove=e=>{
+ if(drag){camera={s:drag.s,x:drag.x-(e.clientX-drag.u)/drag.s,y:drag.y+(e.clientY-drag.v)/drag.s};draw()}
+}
+canvas.onpointerup=canvas.onpointercancel=()=>drag=null
+$('save').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=canvas.toDataURL('image/png');a.download='map_'+state.source+'_'+Date.now()+'.png';a.click()
+}
+new ResizeObserver(draw).observe(canvas)
+function render(){
+ const live=source.value==='lidar',run=running(),stopping=state.status==='stopping'
+ const problem=error||(source.value===state.source&&(state.error||state.map_error))||(stale?'스캔이 지연되고 있어요. 연결을 확인하세요.':'')
+ const weak=run&&lost(), t=Math.floor(state.t||0)
+ text('clock',[Math.floor(t/60),t%60].map(n=>String(n).padStart(2,'0')).join(':'))
+ text('status',problem?(run&&online?'확인 필요':'연결 확인'):stopping?'정지 중':weak?'위치 불확실':run?(live?'측정 중':'재생 중'):state.status==='done'?'완료':'대기 중')
+ $('status').className='tag'+(problem||weak?' warn':run?' on':'')
+ source.disabled=!online||run||busy
+ action.disabled=!online||busy||stopping
+ action.className=run?'stop':''
+ text('action',stopping?'정지 중…':run?'■　정지':live?'▶　스캔 시작':'▶　재생 시작')
+ $('save').disabled=!state.walls
+ let hint=live?'수평을 유지하고 첫 3초는 가만히 있어 주세요. 연결 포트 '+state.port:
+ source.value==='demo'?'가상 교실 두 곳을 오가며 움직이는 물체를 찾는 15초 연습이에요.':'팀에서 직접 측정한 교실 데이터를 원래 속도로 재생해요.'
+ if(run&&live&&t>=3)hint='수평으로 천천히 이동하세요. 화면을 닫아도 정지를 누를 때까지 녹화해요.'
+ if(state.status==='done'&&source.value===state.source)hint='마지막 지도예요. 다시 시작하면 새 지도를 그려요.'
+ if(weak)hint='마지막 위치를 표시 중이에요. 직전에 지나온 쪽으로 천천히 돌아가세요.'
+ text('hint',problem||hint)
+ $('hint').className=problem||weak?'warn':''
+ text('file',(state.file?'원본 CSV · '+state.file:'')+(state.dropped?'  계산 생략 '+state.dropped+'회':''))
+ text('empty',problem||(!run?'시작 버튼을 누르면\n이곳에 지도가 그려져요':live?'라이다 회전과 첫 스캔을 기다리고 있어요':'첫 스캔을 기다리고 있어요'))
+ const pose=state.pose
+ ;['x','y','yaw'].forEach((id,i)=>text(id,pose?pose[i].toFixed(i===2?1:2):'—'))
+ text('score',state.score==null?'—':state.score+'%')
+ $('fill').style.width=(state.score||0)+'%'
+ $('fill').style.background=state.score<65?'#ed8836':'#179b89'
+ text('count',(state.count||0).toLocaleString()+' 회')
+ text('amount',run&&fresh()&&state.score>=65?(state.dots||[]).length+'개':'—')
+ draw()
+}
+source.onchange=()=>{if(!running()&&source.value!==state.source)error='';render()}
+async function request(path,method='GET'){
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),2600)
+ try{
+  const r=await fetch('/'+path,{method,headers:{'X-Live-Key':key},signal:ctl.signal})
+  if(!r.ok)throw new Error(String(r.status))
+  return await r.json()
+ }finally{clearTimeout(timer)}
+}
+let generation=0
+async function poll(){
+ const g=generation
+ try{
+  const data=await request('state')
+  if(g!==generation)return
+  if(!initialized||running()||['running','stopping'].includes(data.status))source.value=data.source
+  if(data.count!==state.count||data.status!==state.status||!initialized)lastChange=Date.now()
+  if((data.count||0)<(state.count||0))camera=null
+  initialized=online=true;error='';state=data
+  stale=running()&&Date.now()-lastChange>(state.count?2500:8500)
+ }catch(e){
+  if(g!==generation)return
+  online=false
+  error=e.message==='403'?'터미널에 나온 주소를 # 뒤까지 모두 복사해 열어 주세요.':'서버 연결이 끊겼어요. 녹화가 계속될 수 있어요. 자동으로 다시 연결할게요.'
+ }
+ render()
+}
+action.onclick=async()=>{
+ busy=true;generation++;render()
+ const stop=running()
+ try{
+  await request(stop?'stop':'start/'+source.value,'POST')
+  if(!stop)camera=null
+ }catch(e){error='요청을 확인하지 못했어요. 상태를 다시 확인하세요.'}
+ busy=false;await poll()
+}
+async function refresh(){if(!busy)await poll();setTimeout(refresh,online?180:1200)}
+refresh()
+</script>
+</html>

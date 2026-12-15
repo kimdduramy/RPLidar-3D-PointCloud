@@ -477,6 +477,14 @@ class App:
         st.configure("Link.TButton", relief="flat")
         st.configure("Run.TButton", font=self.bold_font, padding=(14, 6))
 
+    def open_live(self):
+        if getattr(self, "live_process", None) and self.live_process.poll() is None:
+            messagebox.showinfo("실시간 2D", "이미 실행 중이에요. 실시간 2D 콘솔에 나온 주소를 열어 주세요.")
+            return
+        self.live_process = subprocess.Popen(
+            [sys.executable, os.path.join(ROOT, "rpi", "record_live.py"), "--open"],
+            cwd=ROOT, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+
     def _build(self):
         top = ttk.Frame(self.root, padding=(8, 6))
         top.pack(fill="x")
@@ -484,6 +492,7 @@ class App:
         self.update_btn = ttk.Button(top, text="업데이트", command=self.on_update)
         self.update_btn.pack(side="right")
         self.run_buttons.append(self.update_btn)
+        ttk.Button(top, text="실시간 2D · 이 PC", command=self.open_live).pack(side="right", padx=8)
         self.status = ttk.Label(top, text="", foreground="#b05000", font=self.bold_font)
         self.status.pack(side="right", padx=12)
 

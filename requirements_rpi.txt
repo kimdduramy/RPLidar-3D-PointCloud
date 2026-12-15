@@ -1,6 +1,7 @@
-# 라즈베리파이용 (측정만 함)
+# 라즈베리파이용 (녹화와 실시간 지도)
 # gpiozero, lgpio 는 Raspberry Pi OS에 기본 설치되어 있음
 #   (없으면: sudo apt install python3-gpiozero python3-lgpio)
 rplidar-roboticia
 numpy
 pyyaml
+scipy  # 실시간 2D 지도 (record_live.py)
