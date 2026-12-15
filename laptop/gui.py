@@ -400,7 +400,7 @@ class Preview(ttk.Frame):
         self._job = None
         if not self.path:
             self._img = None
-            self.image_box.configure(image="", text="(결과 그림이 여기에 보여요)")
+            self.image_box.configure(image="", text="" if self.summary.cget("text") else "(결과 그림이 여기에 보여요)")
             return
         try:
             img = tk.PhotoImage(file=self.path)
@@ -489,6 +489,9 @@ class App:
         st = ttk.Style()
         st.configure("Link.TButton", relief="flat")
         st.configure("Run.TButton", font=self.bold_font, padding=(14, 6))
+        st.configure("Big.TButton", font=self.bold_font, padding=(18, 9))
+        st.configure("Seg.Toolbutton", font=self.bold_font, padding=(14, 7))
+        st.configure("Card.TLabelframe.Label", font=self.bold_font, foreground="#1a4fa0")
 
     def _build(self):
         top = ttk.Frame(self.root, padding=(8, 6))
@@ -519,7 +522,7 @@ class App:
         bar = ttk.Frame(logf)
         bar.pack(fill="x")
         ttk.Button(bar, text="로그 지우기", command=self.clear_log).pack(side="right", padx=4, pady=2)
-        self.logtext = tk.Text(logf, height=10, wrap="word", font=self.log_font, state="disabled")
+        self.logtext = tk.Text(logf, height=6, wrap="word", font=self.log_font, state="disabled")
         sb = ttk.Scrollbar(logf, command=self.logtext.yview)
         self.logtext.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
@@ -573,80 +576,82 @@ class App:
         return sf
 
     # ------------------------------------------------ 실시간 지도 탭
+    def _card(self, parent, title):
+        return ttk.LabelFrame(parent, text=title, style="Card.TLabelframe", padding=(12, 6, 12, 10))
+
+    def _hint(self, parent, text, wrap=540):
+        return ttk.Label(parent, text=text, foreground="#666", wraplength=wrap, justify="left")
+
     def _tab_live(self):
         sf = ScrollFrame(self.nb)
         self.nb.add(sf, text="실시간 지도")
         f = sf.inner
-        f.columnconfigure(1, weight=1)
-        ttk.Label(f, text="걸으면서 지도가 그려지는 걸 노트북·핸드폰 브라우저로 봐요 (laptop/live2d.py). "
-                  "계산은 노트북이 하고, 파이는 녹화하면서 측정값을 보내요.",
-                  foreground="#555", wraplength=560, justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
+        f.columnconfigure(0, weight=1)
 
-        ttk.Label(f, text="측정값 받을 곳", font=self.bold_font).grid(row=1, column=0, sticky="w", pady=(10, 3))
+        # 맨 위: 제목 + 처음 설정
+        head = ttk.Frame(f)
+        head.grid(row=0, column=0, sticky="we")
+        ttk.Label(head, text="걸으면서 지도가 그려지는 걸 노트북·핸드폰으로 봐요", font=self.bold_font).pack(side="left")
+        ttk.Button(head, text="처음 설정 (한 번만)…", command=self.open_setup).pack(side="right")
+
+        # 모드: 두 버튼 중 하나
         self.live_mode = tk.StringVar(value="live")
-        box = ttk.Frame(f)
-        box.grid(row=1, column=1, columnspan=2, sticky="w", pady=(10, 3))
-        ttk.Radiobutton(box, text="라즈베리파이 (실제 라이다)", value="live", variable=self.live_mode,
-                        command=self._live_mode_changed).pack(side="left")
-        ttk.Radiobutton(box, text="녹화 재생 (라이다 없이 시연·시험)", value="replay", variable=self.live_mode,
-                        command=self._live_mode_changed).pack(side="left", padx=(12, 0))
+        self._mode_prev = "live"
+        mb = ttk.Frame(f)
+        mb.grid(row=1, column=0, sticky="w", pady=(10, 6))
+        for val, text in (("live", "라즈베리파이로 측정"), ("replay", "녹화 재생 (라이다 없이 시연)")):
+            ttk.Radiobutton(mb, text=text, value=val, variable=self.live_mode, style="Seg.Toolbutton",
+                            command=self._on_mode_click).pack(side="left", padx=(0, 6))
 
-        # 파이 쪽: 파이 조종 프로그램(rpi/pi_agent.py)에 버튼으로 명령
+        # ---- 라즈베리파이 모드
         self.live_pi = ttk.Frame(f)
-        self.live_pi.grid(row=2, column=0, columnspan=3, sticky="we")
-        self.live_pi.columnconfigure(1, weight=1)
-        ttk.Label(self.live_pi, text="파이 주소").grid(row=0, column=0, sticky="w", pady=2)
-        hb = ttk.Frame(self.live_pi)
-        hb.grid(row=0, column=1, columnspan=2, sticky="w")
+        self.live_pi.grid(row=2, column=0, sticky="we")
+        self.live_pi.columnconfigure(0, weight=1)
         self.pi_host = tk.StringVar(value=PI_HOST)
-        ttk.Entry(hb, textvariable=self.pi_host, width=16).pack(side="left")
-        ttk.Label(hb, text="  사용자").pack(side="left")
         self.pi_user = tk.StringVar(value=PI_USER)
-        ttk.Entry(hb, textvariable=self.pi_user, width=14).pack(side="left")
-        self.pi_conn = ttk.Label(hb, text="  ● 확인 중…", foreground="#777", font=self.bold_font)
-        self.pi_conn.pack(side="left", padx=(10, 0))
-        ttk.Label(self.live_pi, text="녹화 이름").grid(row=1, column=0, sticky="w", pady=2)
-        nb_ = ttk.Frame(self.live_pi)
-        nb_.grid(row=1, column=1, columnspan=2, sticky="w")
-        self.live_name = tk.StringVar(value="walk20")
-        ttk.Entry(nb_, textvariable=self.live_name, width=14).pack(side="left")
-        ttk.Label(nb_, text="  영어·숫자만. 끝나면 번호가 저절로 1 올라가요", foreground="#555").pack(side="left")
 
-        pb = ttk.Frame(self.live_pi)
-        pb.grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 2))
-        self.pi_start_btn = ttk.Button(pb, text="● 녹화 시작", style="Run.TButton", command=self.pi_start,
+        c1 = self._card(self.live_pi, "①  파이 연결")
+        c1.grid(row=0, column=0, sticky="we", pady=(0, 8))
+        self.pi_conn = ttk.Label(c1, text="● 확인 중…", foreground="#777", font=self.big_font)
+        self.pi_conn.grid(row=0, column=0, sticky="w")
+        self.pi_conn_hint = self._hint(c1, "")
+        self.pi_conn_hint.grid(row=1, column=0, sticky="w")
+
+        c2 = self._card(self.live_pi, "②  녹화")
+        c2.grid(row=1, column=0, sticky="we", pady=(0, 8))
+        nr = ttk.Frame(c2)
+        nr.grid(row=0, column=0, sticky="w")
+        ttk.Label(nr, text="녹화 이름").pack(side="left")
+        self.live_name = tk.StringVar(value="walk20")
+        ttk.Entry(nr, textvariable=self.live_name, width=14, font=self.bold_font).pack(side="left", padx=6)
+        self._hint(nr, "영어·숫자만. 끝나면 번호가 저절로 1 올라가요").pack(side="left")
+        pb = ttk.Frame(c2)
+        pb.grid(row=1, column=0, sticky="w", pady=(8, 4))
+        self.pi_start_btn = ttk.Button(pb, text="●  녹화 시작", style="Big.TButton", command=self.pi_start,
                                        state="disabled")
         self.pi_start_btn.pack(side="left")
-        self.pi_stop_btn = ttk.Button(pb, text="■ 녹화 끝", style="Run.TButton", command=self.pi_stop,
+        self.pi_stop_btn = ttk.Button(pb, text="■  녹화 끝", style="Big.TButton", command=self.pi_stop,
                                       state="disabled")
-        self.pi_stop_btn.pack(side="left", padx=6)
-        self.pi_files_btn = ttk.Button(pb, text="파이 녹화 파일 가져오기…", command=self.pi_pick_files,
-                                       state="disabled")
-        self.pi_files_btn.pack(side="left")
-        self.pi_state = ttk.Label(self.live_pi, text="", font=self.big_font, foreground="#777")
-        self.pi_state.grid(row=3, column=0, columnspan=3, sticky="w")
-        ttk.Label(self.live_pi, text="[녹화 시작]을 누르면 실시간 지도도 같이 켜져요. [녹화 끝]을 누르면 녹화 파일이 "
-                  "노트북 data/ 로 저절로 들어와요.", foreground="#555", wraplength=520,
-                  justify="left").grid(row=4, column=0, columnspan=3, sticky="w")
+        self.pi_stop_btn.pack(side="left", padx=8)
+        self.pi_state = ttk.Label(c2, text="", font=self.big_font, foreground="#777")
+        self.pi_state.grid(row=2, column=0, sticky="w")
+        self._hint(c2, "녹화 시작 → 3초 가만히 → 천천히 걷기 (머리 위, 수평으로). "
+                   "실시간 지도와 브라우저는 저절로 켜져요.").grid(row=3, column=0, sticky="w")
 
-        self.pi_admin = Collapsible(self.live_pi, "파이 관리 (처음 설정 · 코드 업데이트 · 직접 명령)")
-        self.pi_admin.grid(row=5, column=0, columnspan=3, sticky="we", pady=(6, 0))
-        ab = self.pi_admin.body
-        ab.columnconfigure(1, weight=1)
-        bx = ttk.Frame(ab)
-        bx.grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Button(bx, text="파이 처음 설정 (한 번만)", command=self.pi_setup).pack(side="left")
-        self.pi_update_btn = ttk.Button(bx, text="파이 코드 업데이트", command=self.pi_update, state="disabled")
-        self.pi_update_btn.pack(side="left", padx=6)
-        ttk.Label(ab, text="처음 설정: 검은 창이 뜨면 yes와 파이 비밀번호만 입력하세요. 그 뒤로는 파이를 켜기만 하면 "
-                  "위 버튼들이 돼요. 코드 업데이트: 파이가 인터넷에 연결돼 있어야 해요 (노트북 핫스팟이 인터넷에 연결된 상태).",
-                  foreground="#555", wraplength=500, justify="left").grid(row=1, column=0, columnspan=3, sticky="w")
-        ttk.Label(ab, text="직접 명령 (버튼이 안 될 때)").grid(row=2, column=0, sticky="w", pady=(6, 2))
+        c3 = self._card(self.live_pi, "③  녹화 파일")
+        c3.grid(row=2, column=0, sticky="we", pady=(0, 8))
+        self.pi_saved = ttk.Label(c3, text="[녹화 끝]을 누르면 녹화 파일이 노트북 data/ 로 저절로 들어와요.",
+                                  foreground="#666")
+        self.pi_saved.grid(row=0, column=0, sticky="w")
+        fb = ttk.Frame(c3)
+        fb.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.go2d_btn = ttk.Button(fb, text="이 파일로 깨끗한 2D 지도 만들기 →", command=self.go_2d, state="disabled")
+        self.go2d_btn.pack(side="left")
+        self.pi_files_btn = ttk.Button(fb, text="파이에 있는 다른 녹화 가져오기…", command=self.pi_pick_files,
+                                       state="disabled")
+        self.pi_files_btn.pack(side="left", padx=8)
+
         self.live_picmd = tk.StringVar()
-        ttk.Entry(ab, textvariable=self.live_picmd, state="readonly").grid(row=2, column=1, sticky="we",
-                                                                         pady=(6, 2))
-        ttk.Button(ab, text="복사", command=lambda: self._copy(self.live_picmd.get())).grid(
-            row=2, column=2, padx=4, pady=(6, 2))
         self.live_name.trace_add("write", lambda *_: self._update_picmd())
         self._update_picmd()
         self.pi_since = 0
@@ -654,58 +659,178 @@ class App:
         self.pi_recording = False
         self.pi_ok = False
 
-        # 재생 쪽
+        # ---- 녹화 재생 모드
         self.live_rp = ttk.Frame(f)
-        self.live_rp.grid(row=3, column=0, columnspan=3, sticky="we")
-        self.live_rp.columnconfigure(1, weight=1)
+        self.live_rp.grid(row=3, column=0, sticky="we")
+        self.live_rp.columnconfigure(0, weight=1)
+        r1 = self._card(self.live_rp, "①  재생할 녹화")
+        r1.grid(row=0, column=0, sticky="we", pady=(0, 8))
+        r1.columnconfigure(1, weight=1)
         self.live_file = tk.StringVar(value="recordings/walk17.csv")
-        self._file_row(self.live_rp, 0, "녹화 파일", self.live_file, self._recordings,
+        self._file_row(r1, 0, "녹화 파일", self.live_file, self._recordings,
                        [("녹화 파일", "*.csv"), ("모든 파일", "*.*")])
-        opt = ttk.Frame(self.live_rp)
+        opt = ttk.Frame(r1)
         opt.grid(row=1, column=1, columnspan=2, sticky="w")
         self.live_loop = tk.BooleanVar(value=True)
         ttk.Checkbutton(opt, text="끝나면 처음부터 반복 (부스용)", variable=self.live_loop).pack(side="left")
-        ttk.Label(opt, text="   재생 속도 ×").pack(side="left")
+        ttk.Label(opt, text="     재생 속도 ×").pack(side="left")
         self.live_speed = tk.StringVar(value="1")
         ttk.Entry(opt, textvariable=self.live_speed, width=5).pack(side="left")
+        self.live_start_btn = ttk.Button(r1, text="▶  재생 시작", style="Big.TButton", command=self.live_start)
+        self.live_start_btn.grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        self._hint(r1, "장비에 문제가 있을 때 예전 녹화를 실제 속도로 다시 재생해서 같은 화면을 보여줘요.").grid(
+            row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
-        ttk.Label(f, text="몸에 가린 각도 (°)").grid(row=4, column=0, sticky="w", pady=(8, 2))
-        bl = ttk.Frame(f)
-        bl.grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 2))
-        self.live_blind = (tk.StringVar(), tk.StringVar())
-        ttk.Entry(bl, textvariable=self.live_blind[0], width=6).pack(side="left")
-        ttk.Label(bl, text=" ~ ").pack(side="left")
-        ttk.Entry(bl, textvariable=self.live_blind[1], width=6).pack(side="left")
-        ttk.Label(bl, text="   가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요", foreground="#555").pack(side="left")
-
-        btns = ttk.Frame(f)
-        btns.grid(row=5, column=0, columnspan=3, sticky="w", pady=12)
-        self.live_start_btn = ttk.Button(btns, text="실시간 지도 켜기", style="Run.TButton", command=self.live_start)
-        self.live_start_btn.pack(side="left")
-        self.live_stop_btn = ttk.Button(btns, text="끄기", command=self.live_stop, state="disabled")
-        self.live_stop_btn.pack(side="left", padx=6)
-        self.live_browser_btn = ttk.Button(btns, text="브라우저로 보기", state="disabled",
+        # ---- 공통: 화면 보기
+        cv = self._card(f, "화면 보기 (노트북·핸드폰)")
+        cv.grid(row=4, column=0, sticky="we", pady=(0, 8))
+        cv.columnconfigure(1, weight=1)
+        self.live_state = ttk.Label(cv, text="실시간 지도 꺼져 있음", font=self.bold_font, foreground="#777")
+        self.live_state.grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(cv, text="핸드폰 주소").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.live_url = tk.StringVar(value="(켜면 나와요)")
+        ttk.Entry(cv, textvariable=self.live_url, state="readonly", font=self.big_font).grid(
+            row=1, column=1, sticky="we", padx=6, pady=(6, 0))
+        ttk.Button(cv, text="복사", command=lambda: self._copy(self.live_url.get())).grid(row=1, column=2, pady=(6, 0))
+        self.live_url_more = self._hint(cv, "")
+        self.live_url_more.grid(row=2, column=1, columnspan=2, sticky="w")
+        vb = ttk.Frame(cv)
+        vb.grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.live_browser_btn = ttk.Button(vb, text="노트북 브라우저로 보기", state="disabled",
                                            command=lambda: webbrowser.open(self.live_local_url))
         self.live_browser_btn.pack(side="left")
+        self.live_stop_btn = ttk.Button(vb, text="실시간 지도 끄기", command=self.live_stop, state="disabled")
+        self.live_stop_btn.pack(side="left", padx=8)
+        self._hint(cv, "핸드폰은 노트북 핫스팟에 연결한 뒤(모바일 데이터 말고) 이 주소를 브라우저에 입력해요.").grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        self.live_state = ttk.Label(f, text="꺼져 있어요", font=self.big_font, foreground="#777")
-        self.live_state.grid(row=6, column=0, columnspan=3, sticky="w")
+        # ---- 고급 옵션
+        adv = Collapsible(f, "고급 옵션")
+        adv.grid(row=5, column=0, sticky="we")
+        bl = ttk.Frame(adv.body)
+        bl.pack(anchor="w")
+        ttk.Label(bl, text="몸에 가린 각도 (°)").pack(side="left")
+        self.live_blind = (tk.StringVar(), tk.StringVar())
+        ttk.Entry(bl, textvariable=self.live_blind[0], width=6).pack(side="left", padx=(6, 0))
+        ttk.Label(bl, text=" ~ ").pack(side="left")
+        ttk.Entry(bl, textvariable=self.live_blind[1], width=6).pack(side="left")
+        self._hint(bl, "   가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요").pack(side="left")
 
-        ttk.Label(f, text="핸드폰 주소", font=self.bold_font).grid(row=7, column=0, sticky="w", pady=(8, 2))
-        self.live_url = tk.StringVar(value="(켜면 나와요)")
-        ttk.Entry(f, textvariable=self.live_url, state="readonly", font=self.big_font).grid(
-            row=7, column=1, sticky="we", pady=(8, 2))
-        ttk.Button(f, text="복사", command=lambda: self._copy(self.live_url.get())).grid(
-            row=7, column=2, padx=4, pady=(8, 2))
-        self.live_url_more = ttk.Label(f, text="", foreground="#555")
-        self.live_url_more.grid(row=8, column=1, columnspan=2, sticky="w")
-        ttk.Label(f, text="핸드폰을 노트북 핫스팟에 연결하고(모바일 데이터 말고), 브라우저에 이 주소를 입력하세요.\n"
-                  "처음 켤 때 윈도우 방화벽 창이 뜨면 꼭 [허용]을 누르세요. 안 누르면 파이·핸드폰이 접속을 못 해요.",
-                  foreground="#555", wraplength=560, justify="left").grid(row=9, column=0, columnspan=3,
-                                                                           sticky="w", pady=(6, 0))
         self.live_local_url = "http://localhost:8000"
+        self.setup_win = None
         self._live_mode_changed()
         return sf
+
+    def _on_mode_click(self):
+        """모드를 바꿀 때: 켜져 있는 것이 있으면 먼저 끌지 물어봄 (재생이 켜진 채로 헷갈리지 않게)"""
+        new = self.live_mode.get()
+        if new == self._mode_prev:
+            return
+        if self.pi_recording:
+            messagebox.showwarning("모드 바꾸기", "파이가 녹화 중이에요. 먼저 [■ 녹화 끝]을 눌러 주세요.", parent=self.root)
+            self.live_mode.set(self._mode_prev)
+            return
+        if self.live_proc is not None:
+            what = "녹화 재생" if self._mode_prev == "replay" else "실시간 지도"
+            if not messagebox.askyesno("모드 바꾸기", f"지금 켜져 있는 {what}을(를) 끄고 바꿀까요?", parent=self.root):
+                self.live_mode.set(self._mode_prev)
+                return
+            self.live_stop()
+        self._mode_prev = new
+        self._live_mode_changed()
+
+    def go_2d(self):
+        if self.form2d_main is None:
+            return
+        self.nb.select(self.tab2d)
+        self.run_2d()
+
+    def open_setup(self):
+        """처음 한 번 할 일을 단계별로 보여주는 창"""
+        if self.setup_win is not None and self.setup_win.winfo_exists():
+            self.setup_win.lift()
+            return
+        w = tk.Toplevel(self.root)
+        self.setup_win = w
+        w.title("처음 설정 (한 번만)")
+        w.transient(self.root)
+        w.geometry("640x720")
+        sf = ScrollFrame(w)
+        sf.pack(fill="both", expand=True)
+        f = sf.inner
+        f.columnconfigure(0, weight=1)
+        ttk.Label(f, text="처음 한 번만 하면 돼요. 그 뒤로는 파이를 켜고 [녹화 시작]만 누르면 돼요.",
+                  font=self.bold_font).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        s1 = self._card(f, "1  노트북 핫스팟 켜기")
+        s1.grid(row=1, column=0, sticky="we", pady=(0, 8))
+        self._hint(s1, "윈도우 설정 → 네트워크 및 인터넷 → 모바일 핫스팟 → 켜기.\n"
+                   "노트북이 인터넷(와이파이·유선)에 연결된 상태여야 파이가 코드를 받을 수 있어요.", 560).pack(anchor="w")
+
+        s2 = self._card(f, "2  파이 전원 켜기 · 주소 확인")
+        s2.grid(row=2, column=0, sticky="we", pady=(0, 8))
+        g = ttk.Frame(s2)
+        g.pack(anchor="w")
+        ttk.Label(g, text="파이 주소").grid(row=0, column=0, sticky="w")
+        ttk.Entry(g, textvariable=self.pi_host, width=18).grid(row=0, column=1, sticky="w", padx=6, pady=2)
+        ttk.Label(g, text="사용자").grid(row=1, column=0, sticky="w")
+        ttk.Entry(g, textvariable=self.pi_user, width=18).grid(row=1, column=1, sticky="w", padx=6, pady=2)
+        self.setup_conn = ttk.Label(s2, text=self.pi_conn.cget("text"), font=self.bold_font,
+                                    foreground=self.pi_conn.cget("foreground"))
+        self.setup_conn.pack(anchor="w", pady=(4, 0))
+        self._hint(s2, "파이를 켜고 30초~1분 기다려요. 주소는 핫스팟 화면의 '연결된 장치'에서 확인해요 (보통 192.168.137.x).\n"
+                   "아직 조종 프로그램을 설치 안 했으면 여기는 '연결 안 됨'이 정상이에요 → 3번으로.", 560).pack(anchor="w")
+
+        s3 = self._card(f, "3  파이에 조종 프로그램 설치")
+        s3.grid(row=3, column=0, sticky="we", pady=(0, 8))
+        ttk.Button(s3, text="설치 시작 (검은 창이 열려요)", style="Big.TButton", command=self.pi_setup).pack(anchor="w")
+        self._hint(s3, "검은 창에서:  ① yes 입력 → 엔터 (처음 접속일 때만)   ② 파이 비밀번호 → 엔터 "
+                   "(글자가 안 보이는 게 정상, 두 번 물을 수 있음)   ③ '✔ 설치 끝'이 나오면 엔터로 닫기.\n"
+                   "끝나면 2번의 상태가 '● 파이 연결됨'으로 바뀌어요.", 560).pack(anchor="w", pady=(6, 0))
+
+        s4 = self._card(f, "4  윈도우 방화벽 허용")
+        s4.grid(row=4, column=0, sticky="we", pady=(0, 8))
+        ttk.Button(s4, text="실시간 지도 잠깐 켜 보기 (10초 뒤 저절로 꺼짐)", command=self._firewall_test).pack(anchor="w")
+        self._hint(s4, "'Windows 보안 경고' 창이 뜨면 개인·공용 네트워크를 모두 체크하고 [액세스 허용].\n"
+                   "안 뜨면 이미 허용된 거예요. 허용 안 하면 파이 측정값과 핸드폰 접속이 막혀요.", 560).pack(
+            anchor="w", pady=(6, 0))
+
+        s5 = self._card(f, "5  핸드폰 연결")
+        s5.grid(row=5, column=0, sticky="we", pady=(0, 8))
+        self._hint(s5, "핸드폰 와이파이를 노트북 핫스팟에 연결해요. 모바일 데이터는 꺼 두면 헷갈리지 않아요.\n"
+                   "주소는 실시간 지도를 켜면 '화면 보기' 칸에 나와요.", 560).pack(anchor="w")
+
+        s6 = self._card(f, "파이 관리 (필요할 때만)")
+        s6.grid(row=6, column=0, sticky="we", pady=(0, 8))
+        s6.columnconfigure(1, weight=1)
+        self.pi_update_btn = ttk.Button(s6, text="파이 코드 업데이트", command=self.pi_update,
+                                        state="normal" if (self.pi_ok and not self.pi_recording) else "disabled")
+        self.pi_update_btn.grid(row=0, column=0, columnspan=3, sticky="w")
+        self._hint(s6, "노트북 코드를 [업데이트]한 뒤 파이도 맞춰요. 파이가 인터넷에 연결돼 있어야 해요.", 560).grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
+        ttk.Label(s6, text="직접 명령").grid(row=2, column=0, sticky="w")
+        ttk.Entry(s6, textvariable=self.live_picmd, state="readonly").grid(row=2, column=1, sticky="we", padx=6)
+        ttk.Button(s6, text="복사", command=lambda: self._copy(self.live_picmd.get())).grid(row=2, column=2)
+        ttk.Button(s6, text="실시간 지도만 켜기", command=self._live_only).grid(row=3, column=0, columnspan=3,
+                                                                       sticky="w", pady=(6, 0))
+        self._hint(s6, "버튼이 안 될 때: [실시간 지도만 켜기] → ssh로 파이에 접속해서 직접 명령을 붙여 넣기 → "
+                   "끝낼 때 Ctrl + C. 녹화 파일은 메인 화면 ③의 [파이에 있는 다른 녹화 가져오기…]나 scp로 가져와요.",
+                   560).grid(row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
+
+        ttk.Button(f, text="닫기", command=w.destroy).grid(row=7, column=0, sticky="e", pady=(4, 0))
+
+    def _live_only(self):
+        if self.live_mode.get() != "live":
+            self.live_mode.set("live")
+            self._on_mode_click()
+            if self.live_mode.get() != "live":
+                return
+        self.live_start()
+
+    def _firewall_test(self):
+        if self.live_proc is None:
+            self.live_start()
+            self.root.after(10000, lambda: (not self.pi_recording) and self.live_stop())
 
     # ---------------- 파이 조종 (rpi/pi_agent.py, 포트 8100)
     def _pi_url(self, path):
@@ -738,17 +863,32 @@ class App:
                 self.q.put(("ui", self._pi_status, st))
             time.sleep(1.5)
 
+    def _pi_buttons(self, start, stop, files, update):
+        self.pi_start_btn.configure(state="normal" if start else "disabled")
+        self.pi_stop_btn.configure(state="normal" if stop else "disabled")
+        self.pi_files_btn.configure(state="normal" if files else "disabled")
+        b = getattr(self, "pi_update_btn", None)
+        if b is not None and b.winfo_exists():
+            b.configure(state="normal" if update else "disabled")
+
+    def _set_conn(self, text, color, hint):
+        self.pi_conn.configure(text=text, foreground=color)
+        self.pi_conn_hint.configure(text=hint)
+        if self.setup_win is not None and self.setup_win.winfo_exists():
+            self.setup_conn.configure(text=text, foreground=color)
+
     def _pi_status(self, st):
+        host = self.pi_host_cache
         if st is None:
             self.pi_ok = False
-            self.pi_conn.configure(text="  ● 파이 연결 안 됨", foreground=ERR_FG)
-            self.pi_state.configure(text="파이 전원·핫스팟 연결을 확인하세요. 처음이면 아래 [파이 관리] → [파이 처음 설정]",
-                                    foreground="#777", font=self.bold_font)
-            for b in (self.pi_start_btn, self.pi_stop_btn, self.pi_files_btn, self.pi_update_btn):
-                b.configure(state="disabled")
+            self._set_conn("● 파이 연결 안 됨", ERR_FG,
+                           f"파이 전원과 핫스팟 연결을 확인하세요 (주소 {host}). "
+                           "처음이면 오른쪽 위 [처음 설정 (한 번만)…]을 눌러요.")
+            self.pi_state.configure(text="")
+            self._pi_buttons(False, False, False, False)
             return
         self.pi_ok = True
-        self.pi_conn.configure(text="  ● 파이 연결됨", foreground="#1b7a1b")
+        self._set_conn("● 파이 연결됨", "#1b7a1b", f"주소 {host} · 조종 프로그램 응답함")
         if st["n_line"] < self.pi_since:  # 파이 조종 프로그램이 다시 켜짐
             self.pi_since = 0
         else:
@@ -758,16 +898,14 @@ class App:
                     self.log("[파이] " + ln)
         self.pi_recording = st["recording"]
         busy = st.get("updating") or self.pi_busy
-        self.pi_start_btn.configure(state="disabled" if (self.pi_recording or busy) else "normal")
-        self.pi_stop_btn.configure(state="normal" if (self.pi_recording and not self.pi_busy) else "disabled")
-        self.pi_files_btn.configure(state="disabled" if busy else "normal")
-        self.pi_update_btn.configure(state="disabled" if (self.pi_recording or busy) else "normal")
+        self._pi_buttons(start=not (self.pi_recording or busy), stop=self.pi_recording and not self.pi_busy,
+                         files=not busy, update=not (self.pi_recording or busy))
         if self.pi_recording:
             el = int(st.get("elapsed") or 0)
-            self.pi_state.configure(text=f"● 녹화 중 {el // 60}분 {el % 60:02d}초 — {st.get('name')}",
-                                    foreground=ERR_FG, font=self.big_font)
+            self.pi_state.configure(text=f"● 녹화 중  {el // 60}분 {el % 60:02d}초  —  {st.get('name')}",
+                                    foreground=ERR_FG)
         elif not self.pi_busy:
-            self.pi_state.configure(text=self.pi_note or "녹화 준비됨", foreground="#1b7a1b", font=self.big_font)
+            self.pi_state.configure(text="녹화 준비됨", foreground="#1b7a1b")
 
     def pi_start(self):
         name = self.live_name.get().strip()
@@ -852,8 +990,10 @@ class App:
             return
         path, note = res
         self.log(f"✔ 녹화 파일: {rel(path)} {note}".rstrip(), "ok")
-        self.pi_note = f"녹화 준비됨 (방금 저장: {rel(path)})"
-        self.pi_state.configure(text=self.pi_note, foreground="#1b7a1b")
+        self.pi_note = rel(path)
+        self.pi_state.configure(text="녹화 준비됨", foreground="#1b7a1b")
+        self.pi_saved.configure(text=f"방금 저장: {rel(path)}", foreground="#1b7a1b", font=self.bold_font)
+        self.go2d_btn.configure(state="normal" if self.form2d_main is not None else "disabled")
         if self.form2d_main is not None:
             self.file2d.set(rel(path))
             self.log("2D 지도 탭에 이 파일을 채웠어요 → [2D 지도 만들기]로 깨끗한 지도를 만들 수 있어요", "ok")
@@ -949,17 +1089,21 @@ class App:
         else:
             self.live_pi.grid_remove()
             self.live_rp.grid()
-        self._set_preview(self.tablive if hasattr(self, "tablive") else None, None, "실시간 지도는 브라우저에 나와요",
-                          ("1. 파이 전원 켜기 → '● 파이 연결됨' 확인\n"
-                           "2. [● 녹화 시작] → 노트북 브라우저가 열리고, 핸드폰은 아래 주소로 접속\n"
-                           "3. 3초 가만히 → 천천히 걷기\n"
-                           "4. 다 걸었으면 [■ 녹화 끝] → 녹화 파일이 data/ 로 들어와요\n\n"
-                             if self.live_mode.get() == "live" else
-                           "1. [실시간 지도 켜기]\n2. 노트북 브라우저가 열리고, 핸드폰은 아래 주소로 접속\n")
-                          + ("와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요. 노트북도 받은 값을 "
-                             "data/live_시분초.csv 로 예비 저장해요."
-                             if self.live_mode.get() == "live" else
-                             "3. 녹화가 실제 속도로 다시 재생되며 지도가 그려져요 (장비에 문제가 있을 때 시연용)"))
+        if self.live_mode.get() == "live":
+            steps = ("1. 노트북 핫스팟 켜기 → 파이 전원 켜기\n"
+                     "2. ① 파이 연결이 '● 파이 연결됨'인지 확인\n"
+                     "3. ② [● 녹화 시작] → 3초 가만히 → 천천히 걷기\n"
+                     "4. 핸드폰은 '화면 보기'의 주소로 접속\n"
+                     "5. [■ 녹화 끝] → 파일이 data/ 로 들어옴\n"
+                     "6. ③ [깨끗한 2D 지도 만들기]\n\n"
+                     "처음이면 탭 오른쪽 위 [처음 설정 (한 번만)…]부터 하세요.\n"
+                     "와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요.")
+        else:
+            steps = ("1. 재생할 녹화 고르기 (walk17이 가장 잘 된 녹화)\n"
+                     "2. [▶ 재생 시작] → 노트북 브라우저가 열려요\n"
+                     "3. 핸드폰은 '화면 보기'의 주소로 접속\n"
+                     "4. 다른 녹화로 바꾸려면 [실시간 지도 끄기] 후 다시 시작")
+        self._set_preview(self.tablive if hasattr(self, "tablive") else None, None, "오늘 순서", steps)
 
     def live_start(self):
         if self.live_proc is not None:
@@ -1033,7 +1177,7 @@ class App:
         m = re.search(r"노트북: (http://\S+)", line)
         if m:
             self.live_local_url = m.group(1)
-            src = "녹화 재생 중" if self.live_mode.get() == "replay" else "켜져 있어요 — 파이에서 녹화를 시작하세요"
+            src = "● 녹화 재생 중" if self.live_mode.get() == "replay" else "● 실시간 지도 켜짐 — 파이 측정값 기다리는 중"
             self.live_state.configure(text=src, foreground="#1b7a1b")
             if self.live_open_browser:
                 self.live_open_browser = False
@@ -1045,12 +1189,12 @@ class App:
             if len(self.live_urls) > 1:
                 self.live_url_more.configure(text="안 되면: " + ", ".join(self.live_urls[1:]))
         if "새 녹화 받는 중" in line:
-            self.live_state.configure(text="파이에서 받는 중 — 지도 그리는 중", foreground="#1b7a1b")
+            self.live_state.configure(text="● 파이에서 받는 중 — 지도 그리는 중", foreground="#1b7a1b")
 
     def _live_end(self, code):
         self.live_proc = None
         self._live_buttons(False)
-        self.live_state.configure(text="꺼져 있어요", foreground="#777")
+        self.live_state.configure(text="실시간 지도 꺼져 있음", foreground="#777")
         self.live_url.set("(켜면 나와요)")
         self.live_url_more.configure(text="")
         if code not in (0, None) and code > 0:
@@ -1545,6 +1689,7 @@ class App:
         tl = s.get("live") or {}
         if tl.get("mode") in ("live", "replay"):
             self.live_mode.set(tl["mode"])
+            self._mode_prev = tl["mode"]
         for key, var in (("name", self.live_name), ("file", self.live_file), ("speed", self.live_speed),
                          ("pi_host", self.pi_host), ("pi_user", self.pi_user)):
             if tl.get(key):
