@@ -123,3 +123,28 @@ def record(raw, stop, send, directory):
             send("state", state)
             stop.wait(0.2)
     return sum(counts.values())
+
+
+def pair(walk, phone, anchors):
+    """노트북에 도착한 바퀴와 파이 원본의 번호·시각을 대조하고 시간 기준을 남긴다."""
+    from pathlib import Path
+
+    offsets = []
+    with open(walk, encoding="utf-8-sig", newline="") as f:
+        seen = set()
+        for r in csv.DictReader(f):
+            n = int(r["scan"])
+            if n >= 20:
+                break
+            if n in seen or n not in anchors:
+                continue
+            seen.add(n)
+            t, received = anchors[n]
+            if abs(float(r["t_s"]) - t) <= 0.00051:
+                offsets.append(received - t)
+    if len(offsets) < 3:
+        raise ValueError("원본과 맞는 실시간 바퀴가 부족해요. 시작 시차를 직접 넣어 주세요.")
+    # 전송 지연은 양수다. 가장 덜 늦은 패킷을 기준으로 한다.
+    meta = {"phone": Path(phone).name, "lidar_unix_s": min(offsets), "matched": len(offsets)}
+    with Path(walk).with_suffix(".imu.json").open("x", encoding="utf-8") as f:
+        json.dump(meta, f)

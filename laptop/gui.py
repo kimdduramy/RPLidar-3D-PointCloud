@@ -62,7 +62,7 @@ MAIN_HINTS = {
     "blind": "가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요",
 }
 # 화면에 칸을 만들지 않는 옵션 (GUI가 알아서 정함)
-HIDDEN = {"2d": {"file", "no_show"}, "3d": {"file", "show"}}
+HIDDEN = {"2d": {"file", "no_show", "imu", "imu_start"}, "3d": {"file", "show", "imu", "imu_start"}}
 
 ALIGN_TEXT = {"stretch": "stretch — 다른 녹화에서 경로를 빌려옴", "time": "time — 같은 순간 기록"}
 
@@ -534,6 +534,9 @@ class App:
         self.logtext.tag_configure("err", foreground=ERR_FG)
         self.logtext.tag_configure("ok", foreground="#1b7a1b")
 
+        self.imu_fields = {}
+        self.anchors = {}
+        self.pair_phone = None
         self.phone_state = tk.StringVar(value="센서 연결 전")
         self.tablive = self._tab_live()
         self.tab2d = self._tab_2d()
@@ -565,7 +568,13 @@ class App:
         return cb
 
     def _recordings(self):
-        return find_files(is_recording, self.settings.get("last_dir"))
+        # a1처럼 walk로 시작하지 않는 이름도 자동 연결 파일이 있으면 보여 준다.
+        names = set(find_files(is_recording, self.settings.get("last_dir")))
+        for link in (Path(ROOT) / "data").glob("*.imu.json"):
+            csv = link.with_suffix("").with_suffix(".csv")
+            if csv.is_file():
+                names.add(rel(str(csv)))
+        return sorted(names)
 
     def _trajs(self):
         return find_files(lambda f: f.lower().endswith("_traj.csv"), self.settings.get("last_dir"))
@@ -615,13 +624,14 @@ class App:
         self.phone_folder_btn = ttk.Button(c, text="저장 폴더 열기", command=lambda: open_path(str(self.phone_dir)),
                                            state="normal" if self.phone_dir.is_dir() else "disabled")
         self.phone_folder_btn.pack(anchor="w", pady=4)
-        self._hint(c, "탭을 바꿔도 수신해요. 라이다 녹화와 센서 저장은 각각 끝내 주세요.", 445).pack(anchor="w")
+        self._hint(c, "폰을 라이다와 평행하게 고정하고 화면은 위로, 윗변은 숙일 쪽으로 맞춰요. "
+                   "3D는 LiDAR IMU에서 gyro와 accel이 모두 필요해요.", 445).pack(anchor="w")
         self._set_preview(sf, None, "핸드폰 센서 기록",
                           "처음에는 phyphox의 자이로스코프 실험으로 확인해요. 두 센서를 같이 쓰려면 "
                           "docs/LiDAR.phyphox를 폰에서 열어요.\n\n"
                           "연결 후 폰에서 ▶를 누르고 숫자가 바뀌는지 확인하세요. "
                           "라이다는 [실시간 지도]에서 녹화해요.\n\n"
-                          "gyro는 각속도, accel은 가속도예요. 이 파일은 3D 기울기 입력용이 아니에요.\n\n"
+                          "gyro는 각속도, accel은 가속도예요. 센서 값이 보이면 라이다 녹화를 시작해요. 녹화 후 2D나 3D 탭에서 보정을 선택해요.\n\n"
                           "끝나면 폰에서 측정과 원격 접속을 꺼 주세요.")
         return sf
 
@@ -837,6 +847,14 @@ class App:
         if self.form2d_main is None:
             return
         self.nb.select(self.tab2d)
+        enabled, phone, _ = self.imu_fields["2d"]
+        if phone.get() and not enabled.get():
+            use = messagebox.askyesnocancel("2D 지도", "연결된 스마트폰 기록으로 회전을 보정할까요?\n"
+                                           "수평 녹화에서만 사용하세요. 아니요를 고르면 기존 방식으로 만들어요.",
+                                           parent=self.root)
+            if use is None:
+                return
+            enabled.set(use)
         self.run_2d()
 
     def open_setup(self):
@@ -1012,6 +1030,12 @@ class App:
                 return
         self.pi_busy = True
         self.pi_note = ""
+        self.anchors = {}
+        self.pair_phone = None
+        if self.phone_stop and not self.phone_stop.is_set() and self.phone_values.get():
+            self.pair_phone = self.phone_path.get()
+        if self.pair_phone:
+            self.log("[스마트폰] 라이다와 시간을 맞추는 중 · 처음 3초간 멈춰 주세요.")
         self.pi_start_btn.configure(state="disabled")
         self.pi_state.configure(text="녹화 시작하는 중… (라이다가 돌기 시작하면 3초 가만히)", foreground="#b05000")
         self.log(f"[파이] 녹화 시작 요청: {name}", "cmd")
@@ -1047,9 +1071,10 @@ class App:
             self.pi_busy = False
             self.log("파이에서 저장된 파일 이름을 못 찾았어요 — [파이 녹화 파일 가져오기…]로 가져오세요", "warn")
             return
-        self.pi_download(name)
+        self.pi_download(name, pairing=(self.pair_phone, self.anchors))
+        self.pair_phone = None
 
-    def pi_download(self, name, after=None):
+    def pi_download(self, name, after=None, pairing=None):
         self.pi_busy = True
         self.pi_state.configure(text=f"{name} 노트북으로 가져오는 중…", foreground="#b05000")
 
@@ -1071,6 +1096,12 @@ class App:
             return target, ""
 
         def done(res):
+            if pairing and pairing[0] and not isinstance(res, Exception) and not res[1]:
+                try:
+                    phyphox.pair(res[0], *pairing)
+                    self.log(f"[스마트폰] 시간 연결 완료 · {pairing[0]} · 지도 탭에서 보정을 선택하세요.", "ok")
+                except (OSError, ValueError, KeyError, TypeError) as e:
+                    self.log(f"[스마트폰] 자동 시간 연결 실패 · {e}", "warn")
             self._pi_downloaded(res)
             if after and not isinstance(res, Exception):
                 after()
@@ -1267,6 +1298,14 @@ class App:
         self.live_browser_btn.configure(state="normal" if on else "disabled")
 
     def _live_line(self, line):
+        if line.startswith("IMU_SYNC "):
+            if self.pair_phone:
+                _, session, n, t, received = line.split()
+                if not self.anchors:
+                    self.anchor_session = session
+                if self.anchor_session == session:
+                    self.anchors.setdefault(int(n), (float(t), float(received)))
+            return
         self.log(line)
         m = re.search(r"노트북: (http://\S+)", line)
         if m:
@@ -1318,6 +1357,64 @@ class App:
             threading.Thread(target=stop, daemon=True).start()
 
     # ------------------------------------------------ 2D 탭
+    def _imu_box(self, parent, row, mode, walk):
+        box = self._card(parent, "스마트폰 보정 · 선택")
+        box.grid(row=row, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        box.columnconfigure(1, weight=1)
+        enabled = tk.BooleanVar()
+        phone = tk.StringVar()
+        start = tk.StringVar()
+        self.imu_fields[mode] = (enabled, phone, start)
+        title = "자이로로 회전과 위치 추정 보완" if mode == "2d" else "폰으로 앞뒤·좌우 기울기 보정"
+        ttk.Checkbutton(box, text=title, variable=enabled).grid(row=0, column=0, columnspan=3, sticky="w")
+        self._file_row(box, 1, "폰 CSV", phone, lambda: find_files(lambda n: n.startswith("phone_")
+                       and n.endswith(".csv")), [("센서 기록", "*.csv")])
+        ttk.Label(box, text="시작 시차(초)").grid(row=2, column=0, sticky="w")
+        entry = ttk.Frame(box)
+        entry.grid(row=2, column=1, columnspan=2, sticky="w")
+        ttk.Entry(entry, textvariable=start, width=8).pack(side="left")
+        self._hint(entry, "  자동 연결 시 비워 두세요.").pack(side="left")
+        hint = "라이다 0초일 때의 폰 경과 시간이에요. 보정 결과는 _imu로 따로 저장해요."
+        if mode == "3d":
+            hint += " 폰 윗변을 숙인 쪽에 맞춰요. 고정 각도 대신 센서 값을 써요."
+            def change_tilt(*_):
+                self._mode_changed()
+                self._picked_3d()
+            enabled.trace_add("write", change_tilt)
+        self._hint(box, hint, 445).grid(row=3, column=0, columnspan=3, sticky="w")
+
+        def select_pair(*_):
+            phone.set("")
+            start.set("")
+            enabled.set(False)
+            if not walk.get().strip():
+                return
+            try:
+                path = Path(absp(walk.get().strip())).with_suffix(".imu.json")
+                name = json.loads(path.read_text(encoding="utf-8"))["phone"]
+                candidate = path.parent / "phone" / Path(name).name
+                if candidate.is_file():
+                    phone.set(rel(str(candidate)))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+
+        walk.trace_add("write", select_pair)
+
+    def _imu_args(self, mode, walk):
+        enabled, phone, start = self.imu_fields[mode]
+        if not enabled.get():
+            return []
+        path = phone.get().strip()
+        if not path or not os.path.isfile(absp(path)):
+            raise ValueError("같이 측정한 스마트폰 센서 CSV를 골라 주세요.")
+        args = ["--imu", path]
+        if start.get().strip():
+            self._float(start.get(), "시작 시차")
+            args += ["--imu-start", start.get().strip()]
+        elif not Path(absp(walk)).with_suffix(".imu.json").is_file():
+            raise ValueError("시간 연결 파일이 없어요. 라이다 0초일 때의 폰 경과 시간을 넣어 주세요.")
+        return args
+
     def _tab_2d(self):
         if "2d" not in self.opts:
             self.form2d_main = self.form2d_adv = None
@@ -1337,13 +1434,14 @@ class App:
         adv = [o for o in opts if o["dest"] not in MAIN_OPTIONS["2d"] and o["dest"] not in HIDDEN["2d"]]
         self.form2d_main = OptionForm(f, main, MAIN_OPTIONS["2d"], MAIN_HINTS)
         self.form2d_main.grid(row=2, column=0, columnspan=3, sticky="we", pady=(6, 0))
+        self._imu_box(f, 3, "2d", self.file2d)
         self.adv2d = Collapsible(f, "고급 옵션")
-        self.adv2d.grid(row=3, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        self.adv2d.grid(row=4, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.form2d_adv = OptionForm(self.adv2d.body, adv)
         self.form2d_adv.pack(fill="x")
 
         btns = ttk.Frame(f)
-        btns.grid(row=4, column=0, columnspan=3, sticky="w", pady=12)
+        btns.grid(row=5, column=0, columnspan=3, sticky="w", pady=12)
         b = ttk.Button(btns, text="2D 지도 만들기", style="Run.TButton", command=self.run_2d)
         b.pack(side="left")
         self.run_buttons.append(b)
@@ -1369,20 +1467,20 @@ class App:
             messagebox.showwarning("녹화 파일", "녹화 파일을 골라 주세요 (walk*.csv).", parent=self.root)
             return
         try:
-            args = self.form2d_main.args() + self.form2d_adv.args()
+            args = self.form2d_main.args() + self.form2d_adv.args() + self._imu_args("2d", p)
         except ValueError as e:
             messagebox.showwarning("입력 확인", str(e), parent=self.root)
             return
         cmd = [sys.executable, SCRIPTS["2d"], p] + args + ["--no-show"]
         self.save_settings()
-        self.run_command(cmd, lambda code, lines: self._done_2d(code, lines, p))
+        base = os.path.splitext(absp(p))[0] + ("_imu" if "--imu" in args else "")
+        self.run_command(cmd, lambda code, lines: self._done_2d(code, lines, base))
 
-    def _done_2d(self, code, lines, p):
+    def _done_2d(self, code, lines, base):
         if code != 0:
             return
         summary = next((ln.strip() for ln in lines if "걸은 거리" in ln and "시작-끝 거리" in ln), "")
         warn = [ln.strip() for ln in lines if ln.strip().startswith("⚠")]
-        base = os.path.splitext(absp(p))[0]
         self._set_preview(self.tab2d, base + "_map.png", summary.replace(" | ", "\n"), "\n".join(warn))
         traj = base + "_traj.csv"
         if os.path.exists(traj) and hasattr(self, "poses3d"):
@@ -1459,13 +1557,14 @@ class App:
 
         # 고급 옵션 (자동)
         adv = [o for o in self.opts["3d"] if o["dest"] not in MAIN_OPTIONS["3d"] and o["dest"] not in HIDDEN["3d"]]
-        self.adv3d = Collapsible(f, "고급 옵션 (핸드폰 기울기 등)")
-        self.adv3d.grid(row=7, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        self._imu_box(f, 7, "3d", self.file3d)
+        self.adv3d = Collapsible(f, "고급 옵션 (기존 각도 CSV 등)")
+        self.adv3d.grid(row=8, column=0, columnspan=3, sticky="we", pady=(10, 0))
         self.form3d_adv = OptionForm(self.adv3d.body, adv)
         self.form3d_adv.pack(fill="x")
 
         btns = ttk.Frame(f)
-        btns.grid(row=8, column=0, columnspan=3, sticky="w", pady=12)
+        btns.grid(row=9, column=0, columnspan=3, sticky="w", pady=12)
         b = ttk.Button(btns, text="3D 만들기", style="Run.TButton", command=self.run_3d)
         b.pack(side="left")
         self.run_buttons.append(b)
@@ -1478,11 +1577,13 @@ class App:
         ceil = self.mode3d.get() == "ceiling"
         self.ceil_entry.configure(state="normal" if ceil else "disabled")
         self.height_entry.configure(state="disabled" if ceil else "normal")
-        self.tilt_entry.configure(state="disabled" if ceil else "normal")
+        use_phone = self.imu_fields["3d"][0].get()
+        self.tilt_entry.configure(state="disabled" if ceil or use_phone else "normal")
 
     def _html_3d(self):
         p = self.file3d.get().strip()
-        return os.path.splitext(absp(p))[0] + "_3d.html" if p else None
+        suffix = "_imu" if self.imu_fields["3d"][0].get() else ""
+        return os.path.splitext(absp(p))[0] + suffix + "_3d.html" if p else None
 
     def _picked_3d(self):
         html = self._html_3d()
@@ -1529,7 +1630,7 @@ class App:
                 h = self.height3d.get().strip() or "2.0"
                 if self._float(h, "라이다 높이") <= 0:
                     raise ValueError("라이다 높이는 0보다 커야 해요.")
-                t = self.tilt3d.get().strip()
+                t = "" if self.imu_fields["3d"][0].get() else self.tilt3d.get().strip()
                 if t:
                     tv = self._float(t, "기울기")
                     if not 0 < tv < 90:
@@ -1540,16 +1641,19 @@ class App:
             align = next((c for c, txt in ALIGN_TEXT.items() if txt == self.align3d.get()), self.align3d.get())
             if align != "stretch":
                 args += ["--align", align]
-            args += self.form3d_adv.args()
+            args += self.form3d_adv.args() + self._imu_args("3d", p)
+            if "--imu" in args and "--phone" in args:
+                raise ValueError("고급 옵션의 이전 핸드폰 각도 파일을 비워 주세요.")
         except ValueError as e:
             messagebox.showwarning("입력 확인", str(e), parent=self.root)
             return
         cmd = [sys.executable, SCRIPTS["3d"], p] + args
         self.save_settings()
         self.viewer_btn.configure(state="disabled")
-        self.run_command(cmd, lambda code, lines: self._done_3d(code, lines, p))
+        base = os.path.splitext(absp(p))[0] + ("_imu" if "--imu" in args else "")
+        self.run_command(cmd, lambda code, lines: self._done_3d(code, lines, base))
 
-    def _done_3d(self, code, lines, p):
+    def _done_3d(self, code, lines, base):
         self._picked_3d()
         if code != 0:
             return
@@ -1558,7 +1662,7 @@ class App:
         summary = "\n".join(x for x in [main.split(", 숙인")[0], m.group(0) if m else ""] if x)
         warn = [ln.strip() for ln in lines if ln.strip().startswith("⚠")]
         hint = "실제 천장과 많이 다르면 '아래로 숙인 쪽'을 바꿔 보세요."
-        base = os.path.splitext(absp(p))[0] + "_3d"
+        base += "_3d"
         self._set_preview(self.tab3d, base + ".png", summary, "\n".join([hint] + warn))
 
     # ------------------------------------------------ 결과 탭
