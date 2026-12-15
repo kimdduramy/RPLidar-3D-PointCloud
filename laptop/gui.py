@@ -65,7 +65,7 @@ RESULT_KINDS = [("_map.png", "2D 지도 그림"), ("_3d.html", "3D 뷰어"), ("_
 
 # 업데이트(ZIP)할 때 복사하는 것. config.yaml, data/, recordings/, gui_settings.json은 복사 안 함
 UPDATE_DIRS = ("laptop", "rpi", "chungmi", "docs")
-UPDATE_FILES = ("README.md", "CLAUDE.md", "run_gui.bat", "run_live.bat")
+UPDATE_FILES = ("README.md", "CLAUDE.md", "AGENTS.md", "run_gui.bat", "run_live.bat")
 
 WARN_BG = "#fff3b0"
 ERR_FG = "#c00000"
