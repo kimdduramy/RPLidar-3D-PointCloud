@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>부분 결과 · 2구간</title>
+<meta name="claude:search" content="라이다로 스캔한 3D 점 구름을 손가락이나 마우스로 돌려 보는 뷰어. 높이에 따라 색이 바뀌고, 천장을 잘라내 안쪽을 보거나 점 크기를 바꿀 수 있다. 걸어간 경로가 검은 선으로 표시된다. 포인트클라우드 뷰어, 3D 맵.">
+<style>
+/* VOICE 실험 노트처럼 담백하게. IDEA 측량 도면 위에 놓인 스캔 모형. PICTURE 화면을 채우는 3D 점 구름. COLOUR 흰 바탕, 높이 무지개(turbo), 검은 경로. TYPE Pretendard 계열 시스템 글꼴. LAYOUT 위 제목 한 줄, 큰 3D, 아래 조절. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121417);--ink:light-dark(#15181c,#e8eaed);--mute:light-dark(#5b636d,#9aa3ad);--line:light-dark(#e3e6ea,#2a2f35);--panel:light-dark(#f4f6f8,#1b1f24)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow-x:clip}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+header{padding:18px max(4vw,16px) 8px}
+h1{margin:0;font-size:clamp(22px,3vw,30px);line-height:1.15;font-weight:650;text-wrap:balance}
+header p{margin:6px 0 0;color:var(--mute);font-size:14px;max-width:70ch}
+#view{position:relative;height:min(68vh,640px);min-height:340px;margin:8px max(4vw,16px);border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--panel);touch-action:none}
+#view canvas{display:block;width:100%;height:100%}
+#load{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:14px}
+#hint{position:absolute;left:10px;bottom:8px;font-size:12px;color:var(--mute);background:color-mix(in srgb,var(--panel) 80%,transparent);padding:3px 8px;border-radius:6px;pointer-events:none}
+#legend{position:absolute;right:10px;top:10px;font-size:12px;color:var(--mute);display:flex;align-items:center;gap:6px;background:color-mix(in srgb,var(--panel) 80%,transparent);padding:4px 8px;border-radius:6px}
+#legend i{display:block;width:90px;height:8px;border-radius:4px;background:linear-gradient(90deg,#30123b,#4686fb,#1ae4b6,#a2fc3c,#fabb39,#e4460a,#7a0403)}
+</style>
+<header><h1>부분 결과 · 2구간</h1>
+<p>이 구간의 첫 위치가 원점이에요.</p><nav>부분 결과 · 구간마다 출발점이 달라요. <a href="ptest2_single_3d.html">1구간 1.4~46.5초</a> · <strong>2구간 47.0~48.6초</strong> · <a href="ptest2_part03_3d.html">3구간 48.7~55.2초</a></nav></header>
+<div id="view"><div id="load">3D 불러오는 중…</div><div id="legend">0m <i></i> 2.8m</div><div id="hint">드래그: 돌리기 · 두 손가락/휠: 확대 · 오른쪽 드래그: 이동</div></div>
+<style>
+.ctl{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;padding:6px max(4vw,16px) 22px;font-size:14px}
+.ctl label{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.ctl input[type=range]{width:160px;accent-color:#e4460a}
+.ctl button{font:inherit;font-size:14px;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+.ctl button:focus-visible,.ctl input:focus-visible{outline:2px solid #4686fb;outline-offset:2px}
+.ctl output{font-variant-numeric:tabular-nums;min-width:3.5em;color:var(--mute)}
+.note{padding:0 max(4vw,16px) 28px;color:var(--mute);font-size:13px;max-width:80ch}
+</style>
+<div class="ctl">
+<label>위에서 자르기 <input id="cut" type="range" min="0.3" max="3.50" step="0.05" value="3.50"><output id="cutv">3.50m</output></label>
+<label>점 크기 <input id="size" type="range" min="1" max="6" step="0.5" value="2"><output id="sizev">2</output></label>
+<label><input id="showPath" type="checkbox" checked> 걸은 경로</label>
+<label><input id="showMap" type="checkbox" checked> 바닥에 2D 지도</label>
+<button id="top">위에서 보기</button><button id="reset">처음 시점</button>
+</div>
+<style>
+#floorEdit{margin:0 max(4vw,16px) 14px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:14px}
+#floorEdit summary{cursor:pointer;font-weight:650}
+#floorEdit summary::marker{color:#b43ebe}
+#floorEdit .ctl{padding:10px 0 0}
+#floorEdit input{width:6em;font:inherit;padding:5px;border:1px solid var(--line);border-radius:5px}
+#floorEdit span{color:var(--mute);font-size:13px}
+</style>
+<details id="floorEdit" hidden>
+<summary>보라색 2D 지도 위치 조절</summary>
+<div class="ctl">
+<label>가로(m) <input id="floorX" type="number" step="0.01"></label>
+<label>세로(m) <input id="floorY" type="number" step="0.01"></label>
+<label>회전(°) <input id="floorAngle" type="number" step="0.1"></label>
+<button id="floorZero">같은 출발점</button><button id="floorAuto">처음 배치</button>
+<span>위에서 보고 벽을 맞춰요. 조절한 값은 이 화면에서만 적용돼요.</span>
+</div></details>
+<p class="note">다른 구간과 위치를 맞추지 않았어요.</p>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>const PTS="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";const PATHS=["AAAAAO7/AwDq/wUA6/8GAO3/CQDw/w4A8v8SAPj/EQD6/w8A+P8QAPP/EAA="];const MAP="";const TOPZ=2.8;const floorPose=null;</script>
+<script>
+{
+const view=document.getElementById('view'), load=document.getElementById('load');
+function dec(b){const s=atob(b),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return new Int16Array(u.buffer)}
+function turbo(t){t=Math.min(1,Math.max(0,t));const r=Math.max(0,Math.min(1,0.1357+t*(4.5974-t*(42.3277-t*(130.5887-t*(150.5666-t*58.1375)))))),g=Math.max(0,Math.min(1,0.0914+t*(2.1856+t*(4.8052-t*(14.0195-t*(4.2109+t*2.7747)))))),b=Math.max(0,Math.min(1,0.1067+t*(12.5925-t*(60.1097-t*(109.0745-t*(88.5066-t*26.8183))))));return [r,g,b]}
+if(!window.THREE){load.textContent='3D 라이브러리를 불러오지 못했어요. 새로고침해 보세요.';}
+else{
+const raw=dec(PTS), n=raw.length/3;
+const pos=new Float32Array(n*3), col=new Float32Array(n*3);
+let cx=0,cy=0;
+for(let i=0;i<n;i++){cx+=raw[3*i];cy+=raw[3*i+1]}cx/=n*100;cy/=n*100;
+for(let i=0;i<n;i++){const x=raw[3*i]/100-cx,y=raw[3*i+1]/100-cy,z=raw[3*i+2]/100;
+ pos[3*i]=x;pos[3*i+1]=z;pos[3*i+2]=-y;const c=turbo(z/TOPZ);col[3*i]=c[0];col[3*i+1]=c[1];col[3*i+2]=c[2]}
+const scene=new THREE.Scene();
+const cam=new THREE.PerspectiveCamera(50,1,0.05,200);
+const ren=new THREE.WebGLRenderer({antialias:true,alpha:true});
+ren.setPixelRatio(Math.min(2,window.devicePixelRatio||1));ren.localClippingEnabled=true;
+view.insertBefore(ren.domElement,view.firstChild);load.remove();
+const cut=new THREE.Plane(new THREE.Vector3(0,-1,0),+document.getElementById("cut").value);
+const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(pos,3));g.setAttribute('color',new THREE.BufferAttribute(col,3));
+const mat=new THREE.PointsMaterial({size:2,sizeAttenuation:false,vertexColors:true,clippingPlanes:[cut]});
+scene.add(new THREE.Points(g,mat));
+const pathLine=new THREE.Group();
+for(const data of PATHS){
+ const pr=dec(data),pv=[];
+ for(let i=0;i<pr.length/2;i++)pv.push(new THREE.Vector3(pr[2*i]/100-cx,0.03,-(pr[2*i+1]/100-cy)));
+ pathLine.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pv),new THREE.LineBasicMaterial({color:0x111111})));
+}
+scene.add(pathLine);
+let mapPts=null;if(MAP){const mr=dec(MAP),mp=new Float32Array(mr.length/2*3);for(let i=0;i<mr.length/2;i++){mp[3*i]=mr[2*i]/100;mp[3*i+1]=0.01;mp[3*i+2]=-mr[2*i+1]/100}
+ const mg=new THREE.BufferGeometry();mg.setAttribute('position',new THREE.BufferAttribute(mp,3));mapPts=new THREE.Points(mg,new THREE.PointsMaterial({size:floorPose?3:2,sizeAttenuation:false,color:floorPose?0xb43ebe:0x555555}));
+ mapPts.position.set(-cx,0,cy);scene.add(mapPts)}
+const grid=new THREE.GridHelper(16,16,0x888888,0x888888);grid.material.opacity=0.18;grid.material.transparent=true;scene.add(grid);
+const ctl=new THREE.OrbitControls(cam,ren.domElement);ctl.enableDamping=true;ctl.target.set(0,1,0);
+function home(){cam.position.set(7,7,9);ctl.target.set(0,1,0);ctl.update()}
+function topView(){cam.position.set(0,16,0.01);ctl.target.set(0,0,0);ctl.update()}
+home();
+function size(){const w=view.clientWidth,h=view.clientHeight;ren.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()}
+const ro=new ResizeObserver(size);ro.observe(view);size();
+(function loop(){requestAnimationFrame(loop);ctl.update();ren.render(scene,cam)})();
+const $=id=>document.getElementById(id);
+$('cut').addEventListener('input',e=>{cut.constant=+e.target.value;$('cutv').textContent=(+e.target.value).toFixed(2)+'m'});
+$('size').addEventListener('input',e=>{mat.size=+e.target.value;$('sizev').textContent=e.target.value});
+$('showPath').addEventListener('change',e=>{pathLine.visible=e.target.checked});
+$('showMap').parentElement.style.display=mapPts?'flex':'none';
+$('showMap').addEventListener('change',e=>{
+ if(mapPts)mapPts.visible=e.target.checked;
+ $('floorEdit').hidden=!floorPose||!e.target.checked;
+});
+if(floorPose&&mapPts){
+ const fields=['floorX','floorY','floorAngle'].map($);
+ function applyFloor(){
+   const [x,y,angle]=fields.map(f=>f.valueAsNumber);
+   if(![x,y,angle].every(Number.isFinite))return;
+   mapPts.position.set(x-cx,0,cy-y);
+   mapPts.rotation.y=angle*Math.PI/180;
+ }
+ function setFloor(pose){
+   fields.forEach((f,i)=>{f.value=pose[i].toFixed(i===2?1:2)});
+   applyFloor();
+ }
+ fields.forEach(f=>f.addEventListener('input',applyFloor));
+ $('floorEdit').hidden=false;
+ $('floorZero').onclick=()=>setFloor([0,0,0]);
+ $('floorAuto').onclick=()=>setFloor(floorPose);
+ $('floorEdit').ontoggle=()=>{if($('floorEdit').open)topView()};
+ setFloor(floorPose);
+}
+$('top').addEventListener('click',topView);$('reset').addEventListener('click',home);
+}
+}
+</script>
+</body></html>
