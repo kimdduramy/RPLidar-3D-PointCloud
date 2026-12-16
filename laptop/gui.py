@@ -44,6 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import phyphox
+import github_upload  # noqa: E402
 import gui_options  # noqa: E402
 
 SETTINGS_PATH = os.path.join(ROOT, "gui_settings.json")
@@ -480,8 +481,11 @@ class App:
             except BaseException as e:  # SystemExit 포함
                 self.opt_err[key] = f"{type(e).__name__}: {e}"
 
+        self.gh_auto = tk.BooleanVar(value=bool(self.settings.get("github_auto", True)))
+        self.gh_busy = False
         self._build()
         self._load_tab_settings()
+        root.after(5000, lambda: self.gh_upload(None, quiet=True))  # 지난번에 못 올린 녹화
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self._poll)
         self.pi_host.trace_add("write", lambda *_: setattr(self, "pi_host_cache", self.pi_host.get().strip()))
@@ -1651,8 +1655,32 @@ class App:
         self._hint(s5, "핸드폰 와이파이를 노트북 핫스팟에 연결해요. 모바일 데이터는 꺼 두면 헷갈리지 않아요.\n"
                    "주소는 녹화 화면의 '핸드폰으로 지도 보기' 칸에 나와요.", 560).pack(anchor="w")
 
+        s7 = self._card(f, "6  깃허브 자동 기록 (선택)")
+        s7.grid(row=6, column=0, sticky="we", pady=(0, 8))
+        s7.columnconfigure(1, weight=1)
+        ttk.Checkbutton(s7, text="녹화 파일을 가져오면 저절로 깃허브에 올리기", variable=self.gh_auto,
+                        command=self.save_settings).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(s7, text="토큰").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.gh_token = tk.StringVar(value=github_upload.load_token())
+        ttk.Entry(s7, textvariable=self.gh_token, show="•", width=40).grid(row=1, column=1, sticky="we", padx=6,
+                                                                         pady=(6, 0))
+        ttk.Button(s7, text="저장하고 연결 확인", command=self.gh_check).grid(row=1, column=2, sticky="w", pady=(6, 0))
+        self.gh_state = ttk.Label(s7, text="", foreground="#555")
+        self.gh_state.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.gh_retry_btn = ttk.Button(s7, text="못 올린 녹화 다시 올리기", command=lambda: self.gh_upload(None))
+        self.gh_retry_btn.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self._hint(s7, f"올리는 곳: 깃허브 저장소의 '{github_upload.BRANCH}' 브랜치 → {github_upload.FOLDER}/날짜/ "
+                   "(main은 안 건드려요). 녹화 CSV, 핸드폰 기록, 목록.csv 한 줄이 같이 올라가요.\n"
+                   "토큰 만들기 (저장소 주인이 한 번): github.com → Settings → Developer settings → "
+                   "Fine-grained tokens → Generate new token → Repository access: 이 저장소만 → "
+                   "Permissions: Contents = Read and write → 만든 토큰을 위에 붙여넣기.\n"
+                   "토큰은 이 노트북의 github_token.txt에만 저장되고 깃허브에는 안 올라가요. "
+                   "인터넷이 없으면 기억해 뒀다가 다음에 올려요.", 560).grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self._gh_show_state()
+
         s6 = self._card(f, "파이 관리 (필요할 때만)")
-        s6.grid(row=6, column=0, sticky="we", pady=(0, 8))
+        s6.grid(row=7, column=0, sticky="we", pady=(0, 8))
         s6.columnconfigure(1, weight=1)
         self.pi_update_btn = ttk.Button(s6, text="파이 코드 업데이트", command=self.pi_update,
                                         state="normal" if (self.pi_ok and not self.pi_recording) else "disabled")
@@ -1668,7 +1696,7 @@ class App:
                    "끝낼 때 Ctrl + C. 녹화 파일은 녹화 목록의 [파이에서 가져오기…]나 scp로 가져와요.",
                    560).grid(row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
-        ttk.Button(f, text="닫기", command=w.destroy).grid(row=7, column=0, sticky="e", pady=(4, 0))
+        ttk.Button(f, text="닫기", command=w.destroy).grid(row=8, column=0, sticky="e", pady=(4, 0))
 
     def _live_only(self):
         if self.live_mode.get() != "live":
@@ -1846,8 +1874,81 @@ class App:
                 except (OSError, ValueError, KeyError, TypeError) as e:
                     self.log(f"[스마트폰] 자동 시간 연결 실패 · {e}", "warn")
             self._pi_downloaded(res)
+            if not isinstance(res, Exception) and not res[1]:
+                self.gh_upload(res[0])
             if after and not isinstance(res, Exception):
                 after()
+        self._bg(work, done)
+
+    # ---------------- 깃허브 자동 기록 (laptop/github_upload.py)
+    def _gh_show_state(self, text=None, color="#555"):
+        if not (self.setup_win is not None and self.setup_win.winfo_exists() and hasattr(self, "gh_state")):
+            return
+        if text is None:
+            n = len(github_upload.pending())
+            if not github_upload.load_token():
+                text, color = "토큰이 없어요 — 아래 방법으로 만들어 넣으면 켜져요", "#b05000"
+            elif n:
+                text, color = f"못 올린 녹화 {n}개가 기다리는 중 (인터넷이 되면 올라가요)", "#b05000"
+            else:
+                text, color = ("● 켜짐" if self.gh_auto.get() else "○ 꺼짐 (체크하면 켜져요)"), (
+                    "#1b7a1b" if self.gh_auto.get() else "#777")
+        self.gh_state.configure(text=text, foreground=color)
+
+    def gh_check(self):
+        tok = self.gh_token.get().strip()
+        if not tok:
+            messagebox.showwarning("깃허브", "토큰을 붙여넣어 주세요.", parent=self.setup_win or self.root)
+            return
+        try:
+            github_upload.save_token(tok)
+        except OSError as e:
+            messagebox.showwarning("깃허브", f"토큰을 저장하지 못했어요: {e}", parent=self.setup_win or self.root)
+            return
+        self._gh_show_state("확인하는 중…", "#b05000")
+
+        def done(res):
+            if isinstance(res, Exception):
+                self._gh_show_state(f"✖ {res}", ERR_FG)
+                self.log(f"[깃허브] 연결 안 됨: {res}", "err")
+            else:
+                self.gh_auto.set(True)
+                self.save_settings()
+                self._gh_show_state(f"● {res}", "#1b7a1b")
+                self.log(f"[깃허브] {res}", "ok")
+                self.gh_upload(None, quiet=True)
+        self._bg(lambda: github_upload.check(tok), done)
+
+    def gh_upload(self, path, quiet=False):
+        """녹화 하나(path)와 밀린 것을 뒤에서 올린다. path=None이면 밀린 것만."""
+        if self.gh_busy or not github_upload.load_token():
+            return
+        if path is not None and not self.gh_auto.get():
+            return
+        if path is None and not github_upload.pending():
+            if not quiet:
+                self._gh_show_state("못 올린 녹화가 없어요", "#1b7a1b")
+            return
+        self.gh_busy = True
+        if path is not None:
+            self.log(f"[깃허브] {os.path.basename(path)} 올리는 중…")
+
+        def work():
+            msgs = []
+            n, left = github_upload.upload_with_queue(path, emit=msgs.append)
+            return n, left, msgs
+
+        def done(res):
+            self.gh_busy = False
+            if isinstance(res, Exception):
+                self.log(f"[깃허브] 오류: {res}", "err")
+                return
+            n, left, msgs = res
+            for m in msgs:
+                self.log("[깃허브]" + m.replace("  깃허브:", ""), "warn" if "못 올" in m else "ok")
+            if path is not None and hasattr(self, "pi_saved") and n and not left:
+                self.pi_saved.configure(text=self.pi_saved.cget("text") + "  · 깃허브 ✔")
+            self._gh_show_state()
         self._bg(work, done)
 
     def _pi_downloaded(self, res):
@@ -2824,6 +2925,7 @@ class App:
     def save_settings(self):
         s = self.settings
         s["geometry"] = self.root.geometry()
+        s["github_auto"] = self.gh_auto.get()
         s["live"] = {"mode": self.live_mode.get(), "name": self.live_name.get(), "file": self.live_file.get(),
                      "speed": self.live_speed.get(), "loop": self.live_loop.get(),
                      "pi_host": self.pi_host.get(), "pi_user": self.pi_user.get(),

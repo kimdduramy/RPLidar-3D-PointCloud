@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 .venv/
 gui_settings.json
+github_token.txt
