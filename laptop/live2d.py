@@ -274,7 +274,7 @@ class Live3D:
         lag = latest - self.buf[0][0]
         m = self.motion
         try:
-            if lag > (2 if self.tracker else 7) or len(self.buf) > 100:
+            if lag > (2 if self.tracker else m.timeout + 2) or len(self.buf) > 240:
                 raise ValueError("센서 지연 · 센서 수신 후 새 녹화를 시작하세요")
             m.update(latest, received)
             if not len(m.t):
@@ -343,6 +343,7 @@ class Live:
             self.sid += 1
             self.slam = Live3D(self.a) if self.a.mode3d else slam2d.LiveSLAM(self.slam_args)
             self.src_sess = src_sess
+            self.cue = None
             self.last_t = None
             self.lost_run = 0
             self.n_skip = 0
@@ -427,6 +428,13 @@ class Live:
             self.feed(item)
         self._new_session(None)
 
+    def set_cue(self, session, status, message):
+        """GUI에서 이번 녹화에 보낸 신호만 핸드폰에 전달한다."""
+        with self.lock:
+            if self.a.replay or self.src_sess is None or str(self.src_sess) != session:
+                return
+            self.cue = (time.monotonic(), status, message) if status else None
+
     def state(self, sid, m0, p0):
         """화면이 이미 가진 지도 점 m0개, 경로 p0개 이후의 새 것만 보냄 (cm 단위 정수로 작게)"""
         with self.lock:
@@ -466,6 +474,8 @@ class Live:
                 "ended": self.ctl.ended,
                 "mode": "3d" if self.a.mode3d else "2d",
             }
+            if self.cue and time.monotonic() - self.cue[0] < 2 and age is not None and age <= 1:
+                out["cue"] = {"state": self.cue[1], "text": self.cue[2]}
             if self.a.mode3d:
                 out.update(tilt=slam.tilt, roll=slam.roll, imu3d=slam.motion is not None,
                            height=slam.height, ceiling=self.a.ceiling,
@@ -614,7 +624,9 @@ def main(argv=None):
             try:
                 for line in sys.stdin:
                     # 같은 창에서 다시 녹화해도 다음 세션부터 새 센서 파일을 쓴다.
-                    if a.mode3d and not a.replay and line.startswith("IMU "):
+                    if line.startswith("CUE "):
+                        live.set_cue(*json.loads(line[4:]))
+                    elif a.mode3d and not a.replay and line.startswith("IMU "):
                         path = json.loads(line[4:])
                         if isinstance(path, str) or path is None:
                             a.live_imu = path

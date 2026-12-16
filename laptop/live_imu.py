@@ -12,6 +12,8 @@ else:
 
 
 class LiveMotion(imu.Motion):
+    timeout = imu.CALIBRATION_LIMIT
+
     def __init__(self, path):
         self.path = Path(path)
         self.offset = 0
@@ -84,9 +86,9 @@ class LiveMotion(imu.Motion):
             try:
                 self.bias, initial, begin = imu.calibration(times, rate, at, acc)
             except ValueError:
-                if end >= 6:
+                if times[-1] >= self.timeout:
                     raise
-                self.waiting = "기울인 채로 가만히 있어 주세요"
+                self.waiting = f"영점 찾는 중 · 가만히 계세요 ({end:.1f}/{self.timeout:.0f}초)"
                 return
             if np.linalg.norm(self.bias) > 0.015:
                 stable = imu.still_bias(self.samples, self.start, end)

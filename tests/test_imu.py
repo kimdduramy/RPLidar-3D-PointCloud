@@ -123,9 +123,9 @@ class FusionTest(unittest.TestCase):
         np.testing.assert_allclose(up, acc / 9.81, atol=1e-5)
 
     def test_no_still(self):
-        t = np.arange(501) / 50
+        t = np.arange(901) / 50
         rate = np.zeros((len(t), 3))
-        rate[t < 6, 2] = 0.4
+        rate[t < 15, 2] = 0.4
         with self.assertRaisesRegex(ValueError, "안정된 자이로"):
             imu.calibration(t, rate)
 
