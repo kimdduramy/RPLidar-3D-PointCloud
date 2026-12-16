@@ -443,7 +443,7 @@ class Live:
             score = slam.scores[-1] if slam.scores else None
             age = None if self.last_rx is None else time.monotonic() - self.last_rx
             out = {
-                "sid": self.sid,
+                "sid": self.sid, "session": self.src_sess,
                 "map0": m0,
                 "map": [] if mp is None else np.round(mp[m0:] * 100).astype(int).tolist(),
                 "n_map": n_map,
@@ -601,7 +601,7 @@ def main(argv=None):
     worker.start()
 
     if a.mode3d:
-        print("실시간 3D 모드 — 라이다를 기울여 들고, 처음 3초는 그 자세로 가만히 있어 주세요")
+        print("실시간 3D 모드 — 라이다를 기울여 들고, 폰 보정 중에는 출발 안내를 기다려 주세요")
     print(f"실시간 {'3D' if a.mode3d else '2D'} 지도 시작" + (f" — 재생: {a.replay}" if a.replay else f" — 파이 측정값 기다리는 중 (포트 {a.udp_port})"))
     print(f"  노트북: http://localhost:{a.port}")
     for ip in my_addresses():

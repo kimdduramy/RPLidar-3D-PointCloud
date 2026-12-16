@@ -55,13 +55,13 @@ class LiveMotion(imu.Motion):
             return
         first = not len(self.t)
         if first:
-            clocks = [(a + b) / 2 - last for (a, b), last in self.batches.items()]
-            if len(clocks) < 4 or not np.isfinite(self.epoch) or t < 2:
+            if len(self.batches) < 4 or not np.isfinite(self.epoch) or t < 2:
                 return
-            if np.ptp(np.percentile(clocks, [10, 90])) > 0.15:
+            try:
+                self.start = self.epoch - imu.phone_epoch(self.batches)
+            except ValueError:
                 self.waiting = "폰 시간 차이가 불안정해요"
                 return
-            self.start = self.epoch - float(np.median(clocks))
         # 두 센서가 모두 도착한 시각까지만 계산한다.
         end = min(v[-1][0] for v in self.samples.values()) - self.start
         if (first and end < 1.6) or (not first and end <= self.t[-1]):

@@ -74,6 +74,11 @@ class PhoneTest(unittest.TestCase):
     def test_distinct_samples(self, get):
         get.side_effect = [self.config, self.packet([0, 0.02]), self.packet([0.02, None, 0.04])]
         self.assertEqual(self.receive(), 6)
+        batches = [event for key, event in self.events if key == "samples"]
+        self.assertEqual(len(batches), 2)
+        self.assertTrue(batches[-1][2])
+        for key in ("gyro", "accel"):
+            self.assertEqual(list(batches[-1][3][key]), [(0.04,) * 4])
         query = parse_qs(urlsplit(get.call_args.args[1]).query)
         self.assertEqual(query["accX"], ["0.02|accT"])
         self.assertEqual(query["gyrY"], ["0.02|gyrT"])

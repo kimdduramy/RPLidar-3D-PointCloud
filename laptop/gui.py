@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -552,6 +553,9 @@ class App:
         self.anchors = {}
         self.pair_phone = None
         self.phone_state = tk.StringVar(value="센서 연결 전")
+        self.guide = self.anchor_session = None
+        self.readings = {}
+        self.signal_time = None
 
         # 작업 화면 (2D·3D·결과·스마트폰): 탭 글자는 숨기고 버튼으로 오감
         self.page_work = ttk.Frame(self.body, padding=(12, 8, 12, 0))
@@ -735,6 +739,8 @@ class App:
         raw = self.phone_addr.get().strip()
         stop = threading.Event()
         self.phone_stop = stop
+        self.readings.clear()
+        self._sensor_display()
         self.phone_start_btn.configure(state="disabled")
         self.phone_entry.configure(state="disabled")
         self.phone_end_btn.configure(state="normal")
@@ -755,6 +761,17 @@ class App:
             self.phone_path.set(rel(str(value)))
             self.phone_folder_btn.configure(state="normal")
             self.log(f"[스마트폰] 파일 열기 · {self.phone_path.get()}")
+        elif key == "samples":
+            _, end, measuring, batch = value
+            if not measuring:
+                self.readings.clear()
+            else:
+                for kind, rows in batch.items():
+                    if rows:
+                        self.readings[kind] = (end, rows[-1][1:])
+            if self.guide and self.pair_phone == self.phone_path.get():
+                self.guide.add(*value)
+            self._sensor_display()
         elif key == "values":
             self.phone_values.set(value)
         elif not self.phone_stop.is_set():
@@ -762,11 +779,13 @@ class App:
 
     def _phone_end(self):
         self.phone_stop.set()
+        self._sensor_display()
         self.phone_state.set("저장 마치는 중…")
         self.phone_end_btn.configure(state="disabled")
 
     def _phone_done(self, result):
         self.phone_stop = None
+        self._sensor_display()
         self.gh_upload(None, quiet=True)
         self.hdr_phone.configure(text="○ 핸드폰 센서 안 씀", foreground="#666")
         self.phone_entry.configure(state="normal")
@@ -1035,7 +1054,7 @@ class App:
     def _page_record(self, parent):
         page = ttk.Frame(parent, padding=(12, 8, 12, 0))
         page.columnconfigure(0, weight=1)
-        page.rowconfigure(2, weight=1)
+        page.rowconfigure(3, weight=1)
 
         bar = ttk.Frame(page)
         bar.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, 8))
@@ -1097,9 +1116,25 @@ class App:
         ttk.Label(t3, textvariable=self.phone_state, wraplength=300, justify="left").pack(anchor="w")
         ttk.Button(t3, text="센서 연결…", command=lambda: self.goto(self.tabphone)).pack(anchor="w", pady=(4, 0))
 
+        # 연결 화면을 닫아도 두 센서의 마지막 수신값과 출발 안내를 한눈에 본다.
+        self.sensor_strip = ttk.Frame(page)
+        self.sensor_strip.grid(row=2, column=0, columnspan=2, sticky="we", pady=(0, 8))
+        self.sensor_strip.columnconfigure(4, weight=1)
+        self.axes_labels = {}
+        for i, (kind, title) in enumerate((("gyro", "자이로  rad/s"), ("accel", "가속도  m/s²"))):
+            ttk.Label(self.sensor_strip, text=title, font=self.bold_font).grid(row=i, column=0, sticky="w", padx=6)
+            self.axes_labels[kind] = []
+            for j, axis in enumerate("XYZ"):
+                cell = ttk.Label(self.sensor_strip, text=axis + "   —", width=12, anchor="w")
+                cell.grid(row=i, column=j+1, sticky="w", padx=3)
+                self.axes_labels[kind].append(cell)
+        self.cue = tk.Label(self.sensor_strip, font=self.bold_font, padx=8, pady=4, wraplength=390)
+        self.cue.grid(row=0, column=4, rowspan=2, sticky="nsew", padx=(8, 0))
+        self.sensor_strip.grid_remove()
+
         # 가운데: 실시간 지도 + 아래 녹화 버튼
         mapf = ttk.Frame(page)
-        mapf.grid(row=2, column=0, sticky="nsew")
+        mapf.grid(row=3, column=0, sticky="nsew")
         mapf.rowconfigure(0, weight=1)
         mapf.columnconfigure(0, weight=1)
         self.live_ready = False
@@ -1152,7 +1187,7 @@ class App:
 
         # 오른쪽 칸
         side = ttk.Frame(page, width=300)
-        side.grid(row=2, column=1, sticky="ns", padx=(12, 0))
+        side.grid(row=3, column=1, sticky="ns", padx=(12, 0))
         self.live_pi = self._card(side, "방금 녹화한 파일")
         self.live_pi.pack(fill="x")
         self.pi_saved = ttk.Label(self.live_pi, text="[■ 녹화 끝]을 누르면 녹화 파일이 노트북 data/ 로 저절로 들어와요.",
@@ -1197,7 +1232,7 @@ class App:
         ttk.Checkbutton(self.live_3d, text="반대쪽으로 숙임 (3D가 거꾸로면 체크)",
                         variable=self.live_down180).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self._hint(self.live_3d, "폰 보정은 녹화 전에 LiDAR IMU 센서 저장을 켜고 라이다 높이를 입력해요. "
-                   "시작 후 3초 정지. 폰 없이 찍거나 재생하면 기울기는 고정돼요.", 270).grid(
+                   "폰 보정은 출발 신호까지 정지해요. 폰 없이 찍거나 재생하면 기울기는 고정돼요.", 270).grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         self.rec_steps = self._hint(side, "", 280)
@@ -1293,10 +1328,63 @@ class App:
         self.map_np = np.zeros((0, 3))
         self.map_img = None
 
+    def _cue(self, state, text):
+        bg, fg = {"wait": ("#fff0ce", "#804500"), "signal": ("#087044", "white"),
+                  "go": ("#d9f5e6", "#125637"), "error": ("#ffe2e1", "#9e221b")}[state]
+        self.cue.configure(text=text, bg=bg, fg=fg)
+
+    def _sensor_display(self):
+        active = self.phone_stop is not None and not self.phone_stop.is_set()
+        if self.live_mode.get() != "live" or not (active or self.guide):
+            self.sensor_strip.grid_remove()
+            return
+        self.sensor_strip.grid()
+        fresh = set()
+        for kind, labels in self.axes_labels.items():
+            stamp, xyz = self.readings.get(kind, (0, ()))
+            if active and 0 <= time.time() - stamp < 1:
+                fresh.add(kind)
+            for i, label in enumerate(labels):
+                value = f"{xyz[i]:+.3f}" if kind in fresh else "—"
+                label.configure(text=f"{'XYZ'[i]}  {value}")
+        if not self.guide:
+            if self.pi_recording:
+                self._cue("wait", "센서 출발 안내는 다음 녹화부터 적용돼요")
+            elif "gyro" not in fresh or (self.live_kind.get() == "3d" and "accel" not in fresh):
+                self._cue("wait", "센서 수신 대기 · 폰에서 측정 ▶ 확인")
+            else:
+                self._cue("wait", "녹화 시작 후 출발 안내를 기다리세요")
+        elif not active or self.pair_phone != self.phone_path.get():
+            self._cue("error", "센서 저장 중단 · 다시 연결하고 새 녹화를 시작하세요")
+        elif not fresh.issuperset(self.guide.required):
+            self._cue("error", "센서 수신 대기 · 폰에서 측정 ▶ 확인")
+        elif not self.live_proc or self.map_fail or not self.pi_ok:
+            self._cue("error", "파이와 실시간 지도 연결을 확인하세요")
+
+    def _check_departure(self, st):
+        if (not self.guide or not self.pi_recording or not self.pi_ok or self.pi_busy
+                or not self.phone_stop or self.phone_stop.is_set()
+                or self.pair_phone != self.phone_path.get() or self.live_mode.get() != "live"):
+            return
+        status, text = self.guide.check(st, self.anchors, self.anchor_session, time.time())
+        if status == "signal":
+            self.signal_time = time.monotonic()
+            self.log("[스마트폰] 6초 영점 확인 · 출발하세요!")
+            self.root.bell()
+        elif status == "go" and self.signal_time and time.monotonic() - self.signal_time < 4:
+            status, text = "signal", self.guide.SIGNAL
+        self._cue(status, text)
+
+    def _clear_guide(self):
+        self.guide = self.signal_time = None
+        self._sensor_display()
+
     def _map_tick(self):
         if self.closing:
             return
-        if self.live_proc is not None and self.live_ready and not self.map_busy and self.page == "record":
+        self._sensor_display()
+        watch = self.page == "record" or (self.guide and not self.guide.started)
+        if self.live_proc is not None and self.live_ready and not self.map_busy and watch:
             self.map_busy = True
             url = (f"{self.live_local_url}/state.json?sid={self.map_sid}"
                    f"&m={len(self.map_pts)}&p={len(self.map_traj)}")
@@ -1333,6 +1421,7 @@ class App:
         else:
             self.map_traj, refit = [], True
         self.map_last = st
+        self._check_departure(st)
         self._rp_sync(st)
         if self._is3d():
             self._map_redraw(refit=refit)
@@ -1791,6 +1880,8 @@ class App:
             for ln in st["lines"]:
                 if ln.strip():
                     self.log("[파이] " + ln)
+        if self.pi_recording and not st["recording"]:
+            self._clear_guide()
         if st["recording"] != self.pi_recording and self.page == "home":
             self.pi_recording = st["recording"]
             self.refresh_home()
@@ -1810,10 +1901,13 @@ class App:
         if not re.match(r"^[A-Za-z0-9_\-]{1,40}$", name):
             messagebox.showwarning("녹화 이름", "녹화 이름은 영어·숫자·_만 써 주세요 (예: walk20).", parent=self.root)
             return
-        if self.live_kind.get() == "3d" and self.phone_stop and not self.phone_stop.is_set():
-            if not all(k in self.phone_values.get() for k in ("gyro", "accel")):
-                messagebox.showwarning("폰 보정 준비 중", "LiDAR IMU에서 ▶를 누르고 gyro와 accel이 모두 뜨면 녹화하세요.",
-                                       parent=self.root)
+        with_phone = self.phone_stop and not self.phone_stop.is_set()
+        if with_phone:
+            required = {"gyro", "accel"} if self.live_kind.get() == "3d" else {"gyro"}
+            if (not self.phone_path.get() or not required.issubset(self.readings)
+                    or any(time.time() - stamp >= 1 for stamp, _ in self.readings.values())):
+                messagebox.showwarning("폰 보정 준비 중", "폰에서 ▶를 누르고 자이로 값이 바뀌면 녹화하세요. "
+                                       "3D는 LiDAR IMU에서 가속도도 필요해요.", parent=self.root)
                 return
         if self.live_proc is None:
             self.live_start()  # 실시간 지도도 같이 켬
@@ -1822,9 +1916,9 @@ class App:
         self.pi_busy = True
         self.pi_note = ""
         self.anchors = {}
-        self.pair_phone = None
-        if self.phone_stop and not self.phone_stop.is_set() and self.phone_values.get():
-            self.pair_phone = self.phone_path.get()
+        self.anchor_session = None
+        self._clear_guide()
+        self.pair_phone = self.phone_path.get() if with_phone else None
         if self.live_kind.get() == "3d":
             try:
                 self.live_proc.stdin.write("IMU " + json.dumps(self.pair_phone) + "\n")
@@ -1835,14 +1929,19 @@ class App:
                 return
             self.log("[3D] " + ("시각별 폰 보정 준비" if self.pair_phone else "폰 없이 고정 기울기 사용"))
         if self.pair_phone:
-            self.log("[스마트폰] 시간 맞추는 중 · 지금부터 첫 점이 뜬 뒤 3초까지 멈춰 주세요.")
+            from start_guide import StartGuide
+            self.guide = StartGuide(self.live_kind.get(), self.readings)
+            self._cue("wait", "라이다 준비 중 · 가만히 계세요")
+            self.log("[스마트폰] 라이다 기준 6초 후 안정 확인 · 출발 신호까지 멈춰 주세요.")
         self.pi_start_btn.configure(state="disabled")
-        self.pi_state.configure(text="녹화 시작하는 중… (첫 점이 뜬 뒤 3초까지 가만히)", foreground="#b05000")
+        self.pi_state.configure(text="녹화 시작하는 중…", foreground="#b05000")
         self.log(f"[파이] 녹화 시작 요청: {name}", "cmd")
         self._bg(lambda: self._pi_call("POST", f"/start?name={name}", timeout=8), self._pi_started)
 
     def _pi_started(self, res):
         self.pi_busy = False
+        if isinstance(res, Exception) or not res.get("ok"):
+            self._clear_guide()
         if isinstance(res, Exception):
             self.log(f"파이에 녹화 시작을 보내지 못했어요: {res}", "err")
             messagebox.showwarning("녹화 시작", "파이와 연결이 안 돼요. 파이 전원과 핫스팟 연결을 확인하세요.",
@@ -1851,6 +1950,7 @@ class App:
             messagebox.showwarning("녹화 시작", res.get("msg", "녹화를 시작하지 못했어요"), parent=self.root)
 
     def pi_stop(self):
+        self._clear_guide()
         self.pi_busy = True
         self.pi_stop_btn.configure(state="disabled")
         self.pi_state.configure(text="녹화 끝내는 중…", foreground="#b05000")
@@ -2161,7 +2261,7 @@ class App:
         if live:
             steps = ("순서\n"
                      "1. 왼쪽 위 파이 칸이 '● 파이 연결됨'인지 확인\n"
-                     "2. [● 녹화 시작] → 첫 점이 뜬 뒤 3초 가만히 → 천천히 걷기\n"
+                     "2. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지\n"
                      "3. [■ 녹화 끝] → 파일이 저절로 들어와요\n\n"
                      "와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요.")
         else:
@@ -2311,6 +2411,7 @@ class App:
 
     def _live_end(self, code):
         self.live_proc = None
+        self._clear_guide()
         self.live_ready = False
         self._live_buttons(False)
         self._map_redraw()

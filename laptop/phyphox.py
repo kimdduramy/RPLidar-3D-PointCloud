@@ -1,5 +1,6 @@
 """핸드폰에서 측정한 각속도와 가속도를 읽어 저장한다. 폰의 측정 상태는 바꾸지 않는다."""
 
+from collections import deque
 import csv
 import datetime
 import http.client
@@ -117,6 +118,8 @@ def record(raw, stop, send, directory):
                 raise ValueError("폰 실험이 바뀌었어요. 다시 연결해 주세요.")
             session = status.get("session")
             changed = False
+            # 처음 연결할 때 오래된 실험 전체가 와도 화면에는 최근 묶음만 보낸다.
+            batch = {kind: deque(maxlen=4096) for kind in sensors}
             for kind, keys in sensors.items():
                 cols = [packet["buffer"][key]["buffer"] for key in keys]
                 if len(set(map(len, cols))) != 1:
@@ -133,12 +136,14 @@ def record(raw, stop, send, directory):
                     counts[kind] += 1
                     changed = True
                     recent[kind] = row
+                    batch[kind].append(row)
                 if counts[kind]:
                     t, x, y, z = recent[kind]
                     latest[kind] = (
                         f"{kind}  {t:.2f}초  ·  {counts[kind]}개\nX {x:.3f}   Y {y:.3f}   Z {z:.3f}  {unit}"
                     )
             file.flush()
+            send("samples", (start, end, status.get("measuring") is not False, batch))
             if changed:
                 send("values", "\n".join(latest.values()))
             state = "수신 중 · CSV 저장 중" if changed else "새 값 대기 중 · 폰에서 ▶ 버튼을 확인해 주세요."
