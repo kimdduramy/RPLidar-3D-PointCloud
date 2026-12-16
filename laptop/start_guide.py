@@ -62,6 +62,12 @@ class StartGuide:
                 return "error", st["error3d"].split(". ")[0]
         if self.started:
             return "go", "출발 신호 완료 · 측정 중"
+        accel = self.samples.get("accel")
+        if accel and len(accel) >= 10:
+            # 6초를 다 기다리기 전에 장착 방향부터 알려 준다. 바로잡으면 계속 진행한다.
+            recent = np.asarray(list(accel)[-25:])[:, 1:]
+            if imu.face_down(np.median(recent, axis=0)):
+                return "error", imu.FACE_DOWN
         if elapsed < self.WAIT:
             return "wait", f"가만히 계세요  ·  {int(elapsed * 10) / 10:.1f} / 6초"
         if len(anchors) < 3:
@@ -89,7 +95,9 @@ class StartGuide:
                 data.extend(imu.series(self.samples[k], start, stop, label))
             try:
                 imu.calibration(*data, quiet=True)
-            except ValueError:
+            except ValueError as exc:
+                if imu.FACE_DOWN in str(exc) and data[0][-1] < imu.CALIBRATION_LIMIT:
+                    return "error", imu.FACE_DOWN
                 if data[0][-1] < imu.CALIBRATION_LIMIT:
                     return "wait", f"영점 찾는 중 · 가만히 계세요 ({stop:.1f}/{imu.CALIBRATION_LIMIT:.0f}초)"
                 raise
