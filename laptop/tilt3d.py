@@ -242,8 +242,13 @@ def main(argv=None):
 
     scans = load_walk(a.file)
     single = not a.poses
-    if (single or a.compare) and not a.imu:
-        sys.exit("동시에 기록한 LiDAR IMU 센서 파일이 필요해요. 기존 방법은 --poses로 경로를 지정하세요.")
+    # 기울기 기록(--phone)만 있어도 한 번 걷기를 할 수 있다: 바퀴·빔마다 그 시각의 기울기를 쓴다.
+    tilt_log = single and bool(a.phone) and not a.imu
+    if (single or a.compare) and not a.imu and not tilt_log:
+        sys.exit("동시에 기록한 LiDAR IMU 센서 파일이나 기울기 기록(--phone)이 필요해요. 기존 방법은 --poses로 경로를 지정하세요.")
+    if tilt_log and (a.compare or a.auto_height or a.ceiling is not None):
+        sys.exit("기울기 기록만으로는 보정 전후 비교, 높이 자동 추정, 천장 기준 계산을 할 수 없어요. --height를 직접 넣으세요.")
+    a.motion = None
     if a.auto_height and (not single or a.ceiling is not None):
         sys.exit("바닥 높이 자동 추정은 한 번 걷기에서 천장 높이를 비우고 사용하세요.")
     map_xy = None
@@ -316,7 +321,11 @@ def main(argv=None):
     path_offset = 0
     if single:
         try:
-            parts = single3d.track_sections(scans, a, a.motion, None)
+            fixed = None
+            if tilt_log:
+                # 기록한 기울기를 시각마다 보간해 빔마다 적용한다 (자이로·가속도 없이).
+                fixed = lambda bt: np.radians(np.interp(bt, pt, pv))  # noqa: E731
+            parts = single3d.track_sections(scans, a, a.motion, fixed)
         except ValueError as exc:
             sys.exit(f"한 번 걷기 경로 추정 중단 · {exc}")
         # 안 맞는 두 지도를 한 좌표계에 포개지 않는다. 추적에 성공한 바퀴가 가장 많은 구간을 먼저 연다.

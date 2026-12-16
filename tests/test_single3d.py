@@ -125,6 +125,30 @@ class SingleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "벽 점"):
             single3d.track(scans, args, None, np.pi / 6)
 
+    def test_tilt_log_only(self):
+        """자이로 없이 기울기 기록(시각, 각도)만으로도 한 번 걷기가 되고, 고정 각도보다 낫다."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            walk, _ = simulate(root)
+            log = root / "tilt.csv"
+            with log.open("w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(["time_s", "tilt_deg"])
+                for t in np.arange(0, 11, 0.02):
+                    w.writerow([t, np.degrees(state(t)[2])])
+            tilt3d.main([str(walk), "--phone", str(log), "--phone-col", "tilt", "--height", "1.5"])
+            rows = np.loadtxt(root / "room_single_traj.csv", delimiter=",", skiprows=1)
+            err = np.hypot(rows[:, 2] - state(rows[:, 1])[0], rows[:, 3]).mean()
+            print("기울기 기록만 쓴 평균 위치 차이", err, "m")
+            self.assertLess(err, 0.10)
+            self.assertTrue((root / "room_single_3d.ply").exists())
+            # 같은 녹화를 평균 각도 하나로만 계산하면 벽이 번져 위치가 더 틀어진다.
+            a = tilt3d.build_parser().parse_args([str(walk), "--height", "1.5"])
+            _, flat = single3d.track_sections(tilt3d.load_walk(walk), a, None, np.radians(24))[0]
+            flat_err = np.hypot(flat[:, 2] - state(flat[:, 1])[0], flat[:, 3]).mean()
+            print("고정 24° 평균 위치 차이", flat_err, "m")
+            self.assertLess(err, flat_err)
+
     def test_no_phones(self):
         with self.assertRaisesRegex(SystemExit, "LiDAR IMU"):
             with tempfile.TemporaryDirectory() as d:

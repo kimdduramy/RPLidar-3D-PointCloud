@@ -28,7 +28,11 @@ def project(scan, period, down, motion, fixed):
     bt = t - period * (1 - np.arange(len(d)) / max(1, len(d)))
     a = -np.radians(th) + down
     r = d / 1000.0
-    pitch, roll = motion.attitude(bt) if motion is not None else (fixed, 0.0)
+    if motion is not None:
+        pitch, roll = motion.attitude(bt)
+    else:
+        # fixed: 숫자(라디안, 계속 같은 기울기) 또는 시각(초) → 라디안 함수(기울기 기록). 빔마다 그 순간의 값을 쓴다.
+        pitch, roll = (fixed(bt) if callable(fixed) else fixed), 0.0
     x, y, z = level(r * np.cos(a), r * np.sin(a), 0.0, pitch, roll)
     x, y = rotate(x, y, -down)
     return bt, x, y, z
