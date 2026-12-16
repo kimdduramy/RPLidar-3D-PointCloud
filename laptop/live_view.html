@@ -213,7 +213,9 @@ function update(st) {
   document.getElementById("npts").textContent = st.n_map + "개";
   document.getElementById("title").textContent =
     (st.source === "replay" ? `녹화 재생: ${st.replay_name}` : "실시간 (파이에서 받는 중)")
-    + (st.mode === "3d" && st.tilt != null ? ` · 3D 기울기 ${Math.round(st.tilt)}°, 라이다 높이 ${st.height} m` : "");
+    + (st.mode === "3d" && st.tilt != null ?
+      (st.imu3d ? ` · 폰 보정 · 앞뒤 ${st.tilt.toFixed(1)}° · 좌우 ${st.roll.toFixed(1)}°` :
+        ` · 고정 기울기 ${st.tilt.toFixed(1)}°`) + ` · 높이 ${st.height} m` : "");
   const three = st.mode === "3d";
   document.getElementById("legend").style.display = three ? "none" : "";
   document.getElementById("legend3").style.display = three ? "" : "none";
@@ -226,7 +228,8 @@ function update(st) {
     setStatus("var(--bad)", st.error3d);
     warn.style.display = "none";
   } else if (three && st.tilt == null && st.rx_age != null && st.rx_age <= 2) {
-    setStatus("var(--warn)", `기울기 재는 중 — 기울인 채로 가만히 (${st.warmup}/${st.warmup_need})`);
+    setStatus("var(--warn)", st.imu3d ? "폰 시간·기울기 맞추는 중 — 기울인 채로 가만히" :
+      `고정 기울기 재는 중 — 가만히 (${st.warmup}/${st.warmup_need})`);
     warn.style.display = "none";
   } else if (st.paused) {
     setStatus("#aaa", "일시정지 (노트북에서 멈춤)");

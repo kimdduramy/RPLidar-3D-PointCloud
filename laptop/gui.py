@@ -1196,8 +1196,8 @@ class App:
                                                                             pady=(4, 0))
         ttk.Checkbutton(self.live_3d, text="반대쪽으로 숙임 (3D가 거꾸로면 체크)",
                         variable=self.live_down180).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self._hint(self.live_3d, "라이다를 앞으로 숙여 들고 걸어요. 시작하고 2초는 그 자세로 가만히 (기울기 재기). "
-                   "천장 높이를 넣으면 기울기·라이다 높이를 저절로 맞춰요.", 270).grid(
+        self._hint(self.live_3d, "폰 보정은 녹화 전에 LiDAR IMU 센서 저장을 켜고 라이다 높이를 입력해요. "
+                   "시작 후 3초 정지. 폰 없이 찍거나 재생하면 기울기는 고정돼요.", 270).grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         self.rec_steps = self._hint(side, "", 280)
@@ -1525,8 +1525,9 @@ class App:
         elif st.get("mode") == "3d" and st.get("error3d"):
             msg, col = st["error3d"], MAP_BAD
         elif st.get("mode") == "3d" and st.get("tilt") is None:
-            msg, col = (f"기울기 재는 중 — 기울인 채로 가만히 ({st.get('warmup', 0)}/{st.get('warmup_need', 15)})",
-                        MAP_PATH)
+            msg = ("폰 시간·기울기 맞추는 중 — 기울인 채로 가만히" if st.get("imu3d") else
+                   f"고정 기울기 재는 중 — 가만히 ({st.get('warmup', 0)}/{st.get('warmup_need', 15)})")
+            col = MAP_PATH
         elif (st.get("lost_run") or 0) >= 10:
             msg, col = "위치를 놓쳤어요 — 왔던 길로 천천히 돌아가 보세요", MAP_BAD
         else:
@@ -1539,7 +1540,9 @@ class App:
         src = f"녹화 재생: {st.get('replay_name')}" if replay else "실시간 (파이에서 받는 중)"
         sub = f"{src} · 지도 점 {st.get('n_map', 0)}개 · 위치 놓친 바퀴 {st.get('n_lost', 0)}개"
         if st.get("mode") == "3d" and st.get("tilt") is not None:
-            sub = (f"{src} · 3D 기울기 {st['tilt']:.0f}°, 라이다 높이 {st.get('height')} m · 3D 점 {st.get('n_map', 0)}개"
+            angle = (f"폰 보정 · 앞뒤 {st['tilt']:.1f}° · 좌우 {st['roll']:.1f}°"
+                     if st.get("imu3d") and st.get("roll") is not None else f"고정 기울기 {st['tilt']:.1f}°")
+            sub = (f"{angle} · 높이 {st.get('height')} m · 3D 점 {st.get('n_map', 0)}개"
                    + (" · 끌면 돌아가요" if self.map_view3.get() == "3d" else ""))
         self._map_status(msg, col, sub)
 
@@ -1807,6 +1810,11 @@ class App:
         if not re.match(r"^[A-Za-z0-9_\-]{1,40}$", name):
             messagebox.showwarning("녹화 이름", "녹화 이름은 영어·숫자·_만 써 주세요 (예: walk20).", parent=self.root)
             return
+        if self.live_kind.get() == "3d" and self.phone_stop and not self.phone_stop.is_set():
+            if not all(k in self.phone_values.get() for k in ("gyro", "accel")):
+                messagebox.showwarning("폰 보정 준비 중", "LiDAR IMU에서 ▶를 누르고 gyro와 accel이 모두 뜨면 녹화하세요.",
+                                       parent=self.root)
+                return
         if self.live_proc is None:
             self.live_start()  # 실시간 지도도 같이 켬
             if self.live_proc is None:
@@ -1817,6 +1825,15 @@ class App:
         self.pair_phone = None
         if self.phone_stop and not self.phone_stop.is_set() and self.phone_values.get():
             self.pair_phone = self.phone_path.get()
+        if self.live_kind.get() == "3d":
+            try:
+                self.live_proc.stdin.write("IMU " + json.dumps(self.pair_phone) + "\n")
+                self.live_proc.stdin.flush()
+            except (OSError, ValueError):
+                self.pi_busy = False
+                messagebox.showwarning("3D 설정", "실시간 지도를 껐다가 다시 시작하세요.", parent=self.root)
+                return
+            self.log("[3D] " + ("시각별 폰 보정 준비" if self.pair_phone else "폰 없이 고정 기울기 사용"))
         if self.pair_phone:
             self.log("[스마트폰] 시간 맞추는 중 · 지금부터 첫 점이 뜬 뒤 3초까지 멈춰 주세요.")
         self.pi_start_btn.configure(state="disabled")
@@ -2197,9 +2214,12 @@ class App:
             cmd += ["--blind", a, b]
         if self.live_kind.get() == "3d":
             cmd.append("--3d")
+            if (self.live_mode.get() != "replay" and self.phone_stop and not self.phone_stop.is_set()
+                    and self.phone_path.get()):
+                cmd += ["--live-imu", self.phone_path.get()]
             ceil, hgt = self.live_ceiling.get().strip(), self.live_height.get().strip()
             try:
-                if ceil and float(ceil) <= 0 or hgt and float(hgt) <= 0:
+                if any(v and not 0 < float(v) < math.inf for v in (ceil, hgt)):
                     raise ValueError
             except ValueError:
                 messagebox.showwarning("입력 확인", "천장 높이와 라이다 높이에는 0보다 큰 숫자(m)를 넣어 주세요 (예: 3.0).",
@@ -2207,7 +2227,7 @@ class App:
                 return
             if ceil:
                 cmd += ["--ceiling", ceil]
-            elif hgt:
+            if hgt:
                 cmd += ["--height", hgt]
             if self.live_down180.get():
                 cmd += ["--down", "180"]
@@ -2717,7 +2737,8 @@ class App:
         main = next((ln.strip() for ln in lines if ln.startswith("높이 ") and "기울기" in ln), "")
         m = next((re.search(r"천장 높이 약 [\d.]+ ?m", ln) for ln in lines if ln.startswith("확인용:")), None)
         route = next((ln.strip() for ln in lines if ln.startswith("추정 경로 ·")), "")
-        summary = "\n".join(x for x in [main.split(", 숙인")[0], m.group(0) if m else "", route] if x)
+        angles = next((ln.strip() for ln in lines if ln.startswith("점마다 측정 시각")), "")
+        summary = "\n".join(x for x in [main.split(", 숙인")[0], angles, m.group(0) if m else "", route] if x)
         warn = [ln.strip() for ln in lines if ln.strip().startswith("⚠")]
         hint = "실제 천장과 많이 다르면 '아래로 숙인 쪽'을 바꿔 보세요."
         if any(ln.startswith("높이 자동 추정 ·") for ln in lines):

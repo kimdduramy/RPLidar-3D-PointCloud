@@ -20,23 +20,28 @@ def read(path):
     batches = {}
     with open(path, encoding="utf-8-sig", newline="") as f:
         rows = csv.DictReader(f)
-        if not {"phone_s", "sensor", "x", "y", "z", "unit"} <= set(rows.fieldnames or []):
-            raise ValueError("스마트폰 센서 탭에서 저장한 CSV를 골라 주세요.")
-        for r in rows:
-            kind = r["sensor"]
-            if kind not in samples:
-                continue
-            if r["unit"] != ("rad/s" if kind == "gyro" else "m/s²"):
-                raise ValueError("각속도(rad/s)와 가속도(m/s²) 단위를 확인해 주세요.")
-            row = [float(r[k]) for k in ("phone_s", "x", "y", "z")]
-            if not np.isfinite(row).all():
-                raise ValueError("센서 값에 빈 값이나 잘못된 숫자가 있어요.")
-            samples[kind].append(row)
-            if r.get("pc_request_unix_s") and r.get("pc_response_unix_s"):
-                a, b = float(r["pc_request_unix_s"]), float(r["pc_response_unix_s"])
-                if 0 <= b - a < 0.25:
-                    batches[a, b] = max(row[0], batches.get((a, b), -np.inf))
+        collect(rows, samples, batches)
     return samples, batches
+
+
+def collect(rows, samples, batches):
+    if not {"phone_s", "sensor", "x", "y", "z", "unit"} <= set(rows.fieldnames or []):
+        raise ValueError("스마트폰 센서 탭에서 저장한 CSV를 골라 주세요.")
+    for r in rows:
+        kind = r["sensor"]
+        if kind not in samples:
+            continue
+        if r["unit"] != ("rad/s" if kind == "gyro" else "m/s²"):
+            raise ValueError("각속도(rad/s)와 가속도(m/s²) 단위를 확인해 주세요.")
+        row = [float(r[k]) for k in ("phone_s", "x", "y", "z")]
+        if not np.isfinite(row).all():
+            raise ValueError("센서 값에 빈 값이나 잘못된 숫자가 있어요.")
+        samples[kind].append(row)
+        if r.get("pc_request_unix_s") and r.get("pc_response_unix_s"):
+            a, b = float(r["pc_request_unix_s"]), float(r["pc_response_unix_s"])
+            if 0 <= b - a < 0.25:
+                batches[a, b] = max(row[0], batches.get((a, b), -np.inf))
+
 
 
 def link_path(walk):
@@ -161,7 +166,7 @@ def gravity(t, rate, at, acc, initial, begin):
         dt = t[i] - t[previous]
         step = -0.5 * (rate[previous] + rate[i]) * dt
         angle = np.linalg.norm(step)
-        v = up[previous]
+        v = up[previous].copy()
         if angle > 1e-10:
             axis = step / angle
             v = (
@@ -180,7 +185,7 @@ def gravity(t, rate, at, acc, initial, begin):
     return up
 
 
-def align_device(up, rate, acc):
+def device_axes(up):
     """3D에서 낮아진 변을 찾고 녹화 전체를 같은 축으로 돌린다. 화면 회전 설정은 쓰지 않는다."""
     # 위쪽 벡터를 화면에 투영한 뒤 부호를 뒤집으면 낮아진 쪽을 가리킨다.
     down = -up[:, :2]
@@ -209,9 +214,11 @@ def align_device(up, rate, acc):
     name = ("+Y", "+X", "-Y", "-X")[best]
     print(f"폰·태블릿 방향 자동 감지 · 낮은 쪽은 센서 {name} · 기울인 구간 중 {support[best]:.0%}")
     # 낮은 쪽을 +Y로 통일한다. 중력, 각속도, 가속도에 같은 회전을 적용해야 회전 방향도 유지된다.
-    if best == 0:
-        return up, rate, acc
-    axes = np.array([[y, -x, 0], [x, y, 0], [0, 0, 1]])
+    return np.array([[y, -x, 0], [x, y, 0], [0, 0, 1]])
+
+
+def align_device(up, rate, acc):
+    axes = device_axes(up)
     return up @ axes.T, rate @ axes.T, acc @ axes.T
 
 
@@ -251,19 +258,19 @@ class Motion:
             omega = rate[:, 2]
         self.yaw = cumulative_trapezoid(omega, t, initial=0)
 
-    def _prepare_tracking(self, rate, at, acc):
+    def _prepare_tracking(self, rate, at, acc, heading0=0, speed0=0):
         # 걷는 동안 중력 외의 가속도가 잦으면 바닥점의 높이도 흔들릴 수 있다.
         self.shaking = np.std(np.linalg.norm(acc, axis=1)) > 0.15
         # 폰 앞·왼쪽·위 축에서의 각속도와 가속도를 수평면 기준으로 변환한다.
         sr, cr = np.sin(self.roll), np.cos(self.roll)
         sp, cp = np.sin(self.pitch), np.cos(self.pitch)
         yaw_rate = (-rate[:, 0] * sr + rate[:, 2] * cr) / np.maximum(cp, 0.15)
-        self.heading_rad = cumulative_trapezoid(yaw_rate, self.t, initial=0)
+        self.heading_rad = heading0 + cumulative_trapezoid(yaw_rate, self.t, initial=0)
         x, y, z = [np.interp(self.t, at, col) for col in acc.T]
         front = cp * y + sp * (-sr * x + cr * z)
         left = -cr * x - sr * z
         c, s = np.cos(self.heading_rad), np.sin(self.heading_rad)
-        self.speed_change = cumulative_trapezoid(
+        self.speed_change = speed0 + cumulative_trapezoid(
             np.column_stack([c * front - s * left, s * front + c * left]), self.t, axis=0, initial=0)
 
     def heading(self, t):

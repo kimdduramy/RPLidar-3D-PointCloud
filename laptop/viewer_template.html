@@ -22,7 +22,29 @@ header p{margin:6px 0 0;color:var(--mute);font-size:14px;max-width:70ch}
 #legend i{display:block;width:90px;height:8px;border-radius:4px;background:linear-gradient(90deg,#30123b,#4686fb,#1ae4b6,#a2fc3c,#fabb39,#e4460a,#7a0403)}
 </style>
 <header><h1>{{TITLE}}</h1>
-<p>{{DESC}}</p>{{SECTIONS}}</header>
+<p>{{DESC}}</p>{{SECTIONS}}
+<details id="angleHistory" hidden>
+<summary style="cursor:pointer">시간별 기울기 확인</summary>
+<label>바퀴 끝 시각 <input type="range" id="angleIndex" min="0" value="0" style="width:min(55vw,340px);vertical-align:middle"></label>
+<output for="angleIndex" id="angleValue" style="display:inline-block;font-variant-numeric:tabular-nums"></output>
+</details></header>
+<script>
+{
+  const samples = {{ANGLES}};
+  if (samples.length) {
+    document.getElementById("angleHistory").hidden = false;
+    const slider = document.getElementById("angleIndex");
+    slider.max = samples.length - 1;
+    function showAngle() {
+      const [time, pitch, roll] = samples[slider.value];
+      document.getElementById("angleValue").textContent =
+        `${time.toFixed(2)}초 · 앞뒤 ${pitch.toFixed(1)}° · 좌우 ${roll.toFixed(1)}°`;
+    }
+    slider.addEventListener("input", showAngle);
+    showAngle();
+  }
+}
+</script>
 <div id="view"><div id="load">3D 불러오는 중…</div><div id="legend">0m <i></i> {{TOPZ}}m</div><div id="hint">드래그: 돌리기 · 두 손가락/휠: 확대 · 오른쪽 드래그: 이동</div></div>
 <style>
 .ctl{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;padding:6px max(4vw,16px) 22px;font-size:14px}

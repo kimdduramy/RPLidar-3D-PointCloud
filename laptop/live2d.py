@@ -24,6 +24,7 @@
 처음 실행할 때 윈도우 방화벽 창이 뜨면 "허용"을 눌러야 파이·핸드폰이 접속할 수 있음
 """
 import argparse
+import csv
 import json
 import os
 import queue
@@ -68,7 +69,7 @@ def udp_source(port, q, stop, sync=False):
         if sync and n < 20 and np.isfinite(t):
             print(f"IMU_SYNC {sess} {n} {t:.8f} {received:.6f}", flush=True)
         v = np.frombuffer(msg, dtype="<f4", offset=HEADER.size).reshape(-1, 3).astype(float)
-        q.put((sess, n, t, v[:, 0], v[:, 1], v[:, 2]))
+        q.put((sess, n, t, v[:, 0], v[:, 1], v[:, 2], received))
 
 
 class ReplayControl:
@@ -155,7 +156,7 @@ class Live3D:
     """실시간 3D: 기울여 든 라이다로 한 바퀴씩 위치를 찾고 3D 점을 쌓는다 (single3d.py와 같은 계산).
 
     LiveSLAM과 같은 모양(map_pts, poses, scores, n_lost, step)이라 Live 클래스가 그대로 쓴다.
-    map_pts는 [x, y, z] (m). 핸드폰 센서 없이 처음 몇 초로 정한 기울기 하나를 계속 쓴다.
+    map_pts는 [x, y, z] (m). 폰이 연결되면 각 점의 시각에 맞춰 기울기를 바꾼다.
     """
 
     WARMUP = 15  # 기울기를 재는 바퀴 수 (약 2초)
@@ -166,7 +167,12 @@ class Live3D:
         self.n_lost = 0
         self.buf = []
         self.tracker = None
-        self.tilt = None        # 정해진 기울기(°), 재는 중이면 None
+        self.motion = None
+        if getattr(a, "live_imu", None):
+            from live_imu import LiveMotion
+            self.motion = LiveMotion(a.live_imu)
+        self.failed = False
+        self.tilt = self.roll = None
         self.height = None      # 라이다 높이(m)
         self.error = None       # 기울기를 못 정했을 때 안내
         self._pts = np.zeros((4096, 3))
@@ -183,6 +189,9 @@ class Live3D:
         lo, hi = (v % 360 for v in self.a.blind)
         t = th % 360
         cut = (t >= lo) & (t <= hi) if lo <= hi else (t >= lo) | (t <= hi)
+        if self.motion is not None:
+            # 가려진 점의 자리를 남겨 다른 빔의 시각이 밀리지 않게 한다.
+            return th, np.where(cut, 0.0, d)
         return th[~cut], d[~cut]
 
     def _setup(self):
@@ -257,9 +266,51 @@ class Live3D:
             self._add(cloud)
         return pose, score
 
-    def step(self, t, th, d, i=None):
+    def drain(self, received=None):
+        """폰보다 먼저 도착한 라이다 바퀴는 센서가 따라올 때까지 잠시 보관한다."""
+        if self.motion is None or self.failed or not self.buf:
+            return
+        latest = self.buf[-1][0]
+        lag = latest - self.buf[0][0]
+        m = self.motion
+        try:
+            if lag > (2 if self.tracker else 7) or len(self.buf) > 100:
+                raise ValueError("센서 지연 · 센서 수신 후 새 녹화를 시작하세요")
+            m.update(latest, received)
+            if not len(m.t):
+                self.error = m.waiting if lag > 2 else None
+                return
+            if self.tracker is None:
+                import single3d
+                import types
+                self.height = self.a.height if self.a.height is not None else 1.5
+                args = types.SimpleNamespace(down=self.a.down, height=self.height, voxel=self.a.voxel,
+                                             min_range=self.a.min_range, max_range=8.0, ceiling=self.a.ceiling)
+                self.tracker = single3d.Track3D(args, m, None, live=True)
+            out = None
+            while self.buf and self.buf[0][0] <= m.t[-1]:
+                scan = self.buf.pop(0)
+                if scan[0] < m.t[0]:
+                    raise ValueError("폰 기록과 라이다 시간이 겹치지 않아요")
+                out = self._one(scan)
+                self.tilt, self.roll = map(float, np.degrees(m.attitude(scan[0])))
+            self.error = "폰 센서 기다리는 중 · 점 추가 보류" if latest - m.t[-1] > 0.6 else None
+            return out
+        except (OSError, ValueError, TypeError, KeyError, csv.Error) as exc:
+            self.failed = True
+            self.buf.clear()
+            msg = "폰 센서 파일을 읽지 못했어요. 센서 저장을 다시 시작하세요" if isinstance(exc, OSError) else str(exc)
+            self.error = f"3D 중지 · {msg}"
+            print(self.error)
+
+    def step(self, t, th, d, i=None, received=None):
         th, d = self._blind(np.asarray(th, float), np.asarray(d, float))
         scan = (float(t), th, d)
+        if self.motion is not None:
+            if not self.failed:
+                self.buf.append(scan)
+                return self.drain(received)
+            return None
         if self.tracker is None:
             self.buf.append(scan)
             if len(self.buf) < self.WARMUP or not self._setup():
@@ -323,7 +374,7 @@ class Live:
         print(f"  새 녹화 받는 중 → 예비 저장 {self.save_path}")
 
     def feed(self, item):
-        sess, n, t, th, d, qual = item
+        sess, n, t, th, d, qual = item[:6]
         # 파이에서 녹화를 새로 시작했거나(번호 바뀜), 시간이 거꾸로 가면 새 지도
         if sess != self.src_sess or (self.last_t is not None and t < self.last_t - 1.0):
             self._new_session(sess)
@@ -334,7 +385,10 @@ class Live:
                 self.save_f.flush()  # 갑자기 꺼져도 거의 다 남게
         self.last_t = t
         t0 = time.perf_counter()
-        out = self.slam.step(t, th, d)
+        if self.a.mode3d and len(item) > 6:
+            out = self.slam.step(t, th, d, received=item[6])
+        else:
+            out = self.slam.step(t, th, d)
         ms = (time.perf_counter() - t0) * 1000
         with self.lock:
             self.calc_ms = 0.8 * self.calc_ms + 0.2 * ms if self.calc_ms else ms
@@ -358,12 +412,14 @@ class Live:
             try:
                 item = q.get(timeout=0.2)
             except queue.Empty:
+                if self.a.mode3d:
+                    self.slam.drain()
                 continue
             # 계산이 밀리면 오래된 바퀴는 계산만 건너뜀 (저장은 함)
             while q.qsize() > self.a.max_lag:
                 old = q.get_nowait()
                 if self.save_f and old[0] == self.src_sess:
-                    sess, n, t, th, d, qual = old
+                    sess, n, t, th, d, qual = old[:6]
                     self.save_f.writelines(f"{n},{t:.3f},{a:.2f},{b:.1f},{int(c)}\n" for a, b, c in zip(th, d, qual))
                 with self.lock:
                     self.n_skip += 1
@@ -411,7 +467,8 @@ class Live:
                 "mode": "3d" if self.a.mode3d else "2d",
             }
             if self.a.mode3d:
-                out.update(tilt=slam.tilt, height=slam.height, ceiling=self.a.ceiling,
+                out.update(tilt=slam.tilt, roll=slam.roll, imu3d=slam.motion is not None,
+                           height=slam.height, ceiling=self.a.ceiling,
                            warmup=len(slam.buf), warmup_need=Live3D.WARMUP, error3d=slam.error)
         return out
 
@@ -505,10 +562,11 @@ def build_parser():
     ap.add_argument("--stdin-stop", action="store_true", help="(GUI용) 입력이 닫히면 깔끔하게 종료")
     ap.add_argument("--max-lag", type=int, default=5, help="계산이 이만큼 바퀴 밀리면 오래된 바퀴는 건너뜀")
     ap.add_argument("--min-range", type=float, default=0.30, help="이보다 가까운 점 무시(m) — 들고 있는 사람 몸")
+    ap.add_argument("--live-imu", help="실시간 3D에 쓸 저장 중인 LiDAR IMU CSV")
     ap.add_argument("--3d", dest="mode3d", action="store_true",
-                    help="실시간 3D: 라이다를 기울여 들고 걸으면 3D 점이 쌓임 (핸드폰 없이 기울기 하나로 계산)")
+                    help="실시간 3D: 라이다를 기울여 들고 걸으면 3D 점이 쌓임")
     ap.add_argument("--height", type=float, help="(3D) 바닥에서 라이다까지 높이(m). 없고 --ceiling도 없으면 1.5")
-    ap.add_argument("--ceiling", type=float, help="(3D) 천장 높이(m). 넣으면 기울기·라이다 높이를 같이 계산")
+    ap.add_argument("--ceiling", type=float, help="(3D) 천장 높이(m). 폰이 없을 때 기울기·라이다 높이를 같이 계산")
     ap.add_argument("--tilt", default="auto", help="(3D) 숙인 각도(°, 수평 기준). auto = 처음 2초로 계산")
     ap.add_argument("--down", type=float, default=0.0, help="(3D) 아래로 숙인 쪽의 라이다 각도(°). 3D가 거꾸로면 180")
     ap.add_argument("--voxel", type=float, default=0.05, help="(3D) 3D 점 간격(m)")
@@ -518,6 +576,8 @@ def build_parser():
 
 def main(argv=None):
     a = build_parser().parse_args(argv)
+    if a.live_imu and (not a.mode3d or a.replay or a.tilt != "auto"):
+        sys.exit("--live-imu는 실시간 --3d에서만 사용하세요. 재생이나 고정 각도와 함께 쓸 수 없어요.")
     sargv = ["live", "--min-range", str(a.min_range)]
     if a.blind:
         sargv += ["--blind", str(a.blind[0]), str(a.blind[1])]
@@ -541,7 +601,7 @@ def main(argv=None):
     worker.start()
 
     if a.mode3d:
-        print("실시간 3D 모드 — 라이다를 기울여 들고, 처음 2초는 그 자세로 가만히 있어 주세요 (기울기 재기)")
+        print("실시간 3D 모드 — 라이다를 기울여 들고, 처음 3초는 그 자세로 가만히 있어 주세요")
     print(f"실시간 {'3D' if a.mode3d else '2D'} 지도 시작" + (f" — 재생: {a.replay}" if a.replay else f" — 파이 측정값 기다리는 중 (포트 {a.udp_port})"))
     print(f"  노트북: http://localhost:{a.port}")
     for ip in my_addresses():
@@ -552,8 +612,12 @@ def main(argv=None):
     if a.stdin_stop:  # GUI가 [멈추기]를 누르면 입력을 닫음 → 저장 파일을 닫고 끝냄
         def wait_stdin():
             try:
-                while sys.stdin.read(1024):
-                    pass
+                for line in sys.stdin:
+                    # 같은 창에서 다시 녹화해도 다음 세션부터 새 센서 파일을 쓴다.
+                    if a.mode3d and not a.replay and line.startswith("IMU "):
+                        path = json.loads(line[4:])
+                        if isinstance(path, str) or path is None:
+                            a.live_imu = path
             except Exception:
                 pass
             threading.Thread(target=server.shutdown, daemon=True).start()
