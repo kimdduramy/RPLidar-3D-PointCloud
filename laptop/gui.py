@@ -809,7 +809,9 @@ class App:
         self.home_title = ttk.Label(det, text="", font=self.title_font)
         self.home_title.pack(anchor="w")
         self.home_sub = self._hint(det, "", 420)
-        self.home_sub.pack(anchor="w", pady=(2, 10))
+        self.home_sub.pack(anchor="w", pady=(2, 6))
+        self.home_replay_btn = ttk.Button(det, text="▶  시간 순서로 다시 보기", command=self._home_replay)
+        self.home_replay_btn.pack(anchor="w", pady=(0, 10))
         self.home_cards = ttk.Frame(det)
         self.home_cards.pack(fill="x")
         wrap = []  # 칸 너비에 맞춰 줄바꿈할 글
@@ -909,6 +911,7 @@ class App:
     def _home_show(self, path):
         import time
         self.home_path = path
+        self.home_replay_btn.configure(state="normal" if path and os.path.isfile(path) else "disabled")
         if path is None or not os.path.isfile(path):
             self.home_title.configure(text="아직 녹화 파일이 없어요")
             self.home_sub.configure(text="오른쪽 위 [● 새 녹화 시작]을 누르거나, 왼쪽 아래 [다른 파일 열기…]로 골라요.")
@@ -966,6 +969,28 @@ class App:
             self.file3d.set(rel(p))
             self._picked_3d()
         self.goto(self.tab3d)
+
+    def _home_replay(self):
+        """고른 녹화를 녹화 화면에서 시간 순서대로 재생 (일시정지·시간 막대로 살펴보기)"""
+        p = self.home_path
+        if not p:
+            return
+        if self.pi_recording:
+            messagebox.showwarning("다시 보기", "파이가 녹화 중이에요. 먼저 [■ 녹화 끝]을 눌러 주세요.", parent=self.root)
+            return
+        if self.live_proc is not None and not messagebox.askyesno(
+                "다시 보기", "켜져 있는 실시간 지도를 끄고 이 녹화를 재생할까요?", parent=self.root):
+            return
+        self.live_file.set(rel(p))
+        self.live_mode.set("replay")
+        self._mode_prev = "replay"
+        self._live_mode_changed()
+        self.show_page("record")
+        if self.live_proc is not None:
+            self.pending_replay = True  # 끈 뒤 _live_end에서 다시 켬
+            self.live_stop()
+        else:
+            self.live_start()
 
     def _home_open_file(self):
         start = self.settings.get("last_dir") or os.path.join(ROOT, "data")
@@ -1064,6 +1089,19 @@ class App:
         self.live_stop_btn = ttk.Button(self.rec_bar_rp, text="■  재생 끝", style="Big.TButton", command=self.live_stop,
                                         state="disabled")
         self.live_stop_btn.pack(side="left", padx=8)
+        self.rp_pause_btn = ttk.Button(self.rec_bar_rp, text="일시정지", width=10, command=self._rp_pause,
+                                       state="disabled")
+        self.rp_pause_btn.pack(side="left")
+        self.rp_time = ttk.Label(self.rec_bar_rp, text="0:00 / 0:00", font=self.bold_font, width=12, anchor="e")
+        self.rp_time.pack(side="right")
+        self.rp_scale = ttk.Scale(self.rec_bar_rp, from_=0, to=1, orient="horizontal", command=self._rp_drag,
+                                  state="disabled")
+        self.rp_scale.pack(side="left", fill="x", expand=True, padx=(12, 8))
+        self.rp_scale.bind("<ButtonPress-1>", lambda e: setattr(self, "rp_dragging", True))
+        self.rp_scale.bind("<ButtonRelease-1>", self._rp_seek)
+        self.rp_dragging = False
+        self.rp_dur = 0.0
+        self.pending_replay = False
 
         # 오른쪽 칸
         side = ttk.Frame(page, width=300)
@@ -1126,6 +1164,61 @@ class App:
         self._live_mode_changed()
         return page
 
+    # ---------------- 녹화 재생: 일시정지 · 시간 막대 (live2d.py의 /pause, /play, /seek)
+    @staticmethod
+    def _mmss(t):
+        return f"{int(t // 60)}:{int(t % 60):02d}"
+
+    def _live_post(self, path):
+        url = self.live_local_url + path
+
+        def post():
+            req = urllib.request.Request(url, data=b"", method="POST")
+            with urllib.request.urlopen(req, timeout=3) as r:
+                return r.read()
+        self._bg(post, lambda res: isinstance(res, Exception) and self.log(f"재생 조종 실패: {res}", "warn"))
+
+    def _rp_sync(self, st):
+        dur = st.get("duration")
+        if not dur:
+            return
+        self.rp_dur = dur
+        t = st.get("t") or 0
+        self.rp_scale.configure(to=dur)
+        if not self.rp_dragging:
+            self.rp_scale.set(t)
+            self.rp_time.configure(text=f"{self._mmss(t)} / {self._mmss(dur)}")
+        self.rp_pause_btn.configure(text="▶ 처음부터" if st.get("ended") else "▶ 계속" if st.get("paused")
+                                    else "일시정지")
+
+    def _rp_drag(self, value):
+        if self.rp_dragging:
+            self.rp_time.configure(text=f"{self._mmss(float(value))} / {self._mmss(self.rp_dur)}")
+
+    def _rp_seek(self, _e=None):
+        self.rp_dragging = False
+        if self.live_proc is not None and self.live_ready:
+            self._live_post(f"/seek?t={float(self.rp_scale.get()):.2f}")
+
+    def _rp_pause(self):
+        if self.live_proc is None or not self.live_ready:
+            return
+        st = self.map_last or {}
+        if st.get("ended"):
+            self._live_post("/seek?t=0")
+            self._live_post("/play")
+            text = "일시정지"
+        elif st.get("paused"):
+            self._live_post("/play")
+            text = "일시정지"
+        else:
+            self._live_post("/pause")
+            text = "▶ 계속"
+        self.rp_pause_btn.configure(text=text)
+        if self.map_last is not None:  # 다음 상태가 올 때까지 버튼이 되돌아가지 않게
+            self.map_last["paused"] = text == "▶ 계속"
+            self.map_last["ended"] = False
+
     # ---------------- 녹화 화면의 지도 그리기 (live2d.py의 /state.json을 0.5초마다 받아 옴)
     def _map_reset(self):
         self.map_sid = 0
@@ -1175,6 +1268,7 @@ class App:
         else:
             self.map_traj, refit = [], True
         self.map_last = st
+        self._rp_sync(st)
         if refit or self.map_view is None or self._map_outside(new + [tuple(p[:2]) for p in self.map_traj[-3:]]):
             self._map_redraw(refit=True)
         else:
@@ -1252,7 +1346,12 @@ class App:
             return
         replay = st.get("source") == "replay"
         age = st.get("rx_age")
-        if age is None:
+        t = st.get("t") or 0
+        if replay and st.get("paused"):
+            msg, col = f"일시정지 · {int(t // 60)}:{int(t % 60):02d} — 아래 시간 막대로 옮겨 볼 수 있어요", MAP_DIM
+        elif replay and st.get("ended"):
+            msg, col = "재생 끝 — 시간 막대를 끌거나 [▶ 처음부터]", MAP_DIM
+        elif age is None:
             msg, col = ("재생 준비 중" if replay else "라이다 기다리는 중 — [● 녹화 시작]을 눌러요"), MAP_DIM
         elif age > 2:
             msg, col = ("재생 끝" if replay else "측정값이 안 와요 — 파이 녹화가 멈췄거나 와이파이가 끊겼어요"), MAP_DIM
@@ -1260,7 +1359,6 @@ class App:
             msg, col = "위치를 놓쳤어요 — 왔던 길로 천천히 돌아가 보세요", MAP_BAD
         else:
             score = st.get("score") or 0
-            t = st.get("t") or 0
             msg = f"지도 그리는 중 · {int(t // 60)}:{int(t % 60):02d} · 일치율 {round(score * 100)}%"
             col = "#7BD88F" if score >= 0.7 else MAP_PATH if score >= 0.35 else MAP_BAD
             if score < 0.7:
@@ -1689,7 +1787,9 @@ class App:
             steps = ("순서\n"
                      "1. 재생할 녹화 고르기 (walk17이 가장 잘 된 녹화)\n"
                      "2. [▶ 재생 시작]\n"
-                     "3. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작")
+                     "3. [일시정지]로 멈추고, 시간 막대를 끌어 원하는 순간으로 가요\n"
+                     "4. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작\n\n"
+                     "녹화 목록의 [▶ 시간 순서로 다시 보기]를 눌러도 여기로 와요.")
         self.rec_steps.configure(text=steps)
         self._map_redraw()
 
@@ -1761,6 +1861,11 @@ class App:
     def _live_buttons(self, on):
         self.live_start_btn.configure(state="disabled" if on else "normal")
         self.live_stop_btn.configure(state="normal" if on else "disabled")
+        self.rp_pause_btn.configure(state="normal" if on else "disabled", text="일시정지")
+        self.rp_scale.configure(state="normal" if on else "disabled")
+        if not on:
+            self.rp_scale.set(0)
+            self.rp_time.configure(text="0:00 / 0:00")
         self.live_off_btn.configure(state="normal" if on else "disabled")
         self.live_browser_btn.configure(state="normal" if on else "disabled")
 
@@ -1806,6 +1911,9 @@ class App:
             self.log(f"✘ 실시간 지도가 오류로 꺼졌어요 (종료 코드 {code}) — 위 로그를 확인하세요", "err")
         else:
             self.log("✔ 실시간 지도 꺼짐", "ok")
+        if self.pending_replay and not self.closing:
+            self.pending_replay = False
+            self.live_start()
 
     def live_stop(self, wait=False):
         proc = self.live_proc

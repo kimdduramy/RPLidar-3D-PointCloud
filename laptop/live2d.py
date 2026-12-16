@@ -9,6 +9,7 @@
   녹화로 시험·시연 (라이다 없이):
   python laptop/live2d.py --replay recordings/walk17.csv            # 실제 속도로 다시 재생
   python laptop/live2d.py --replay recordings/walk17.csv --loop     # 끝나면 처음부터 계속 (부스용)
+  재생 중 일시정지·건너뛰기: POST /pause, /play, /seek?t=초 (GUI 녹화 화면의 시간 막대가 씀)
 
 구조
   파이가 바퀴마다 측정값을 보냄(UDP) → 여기서 위치·지도 계산 (slam2d.py의 LiveSLAM, 같은 계산)
@@ -69,31 +70,83 @@ def udp_source(port, q, stop, sync=False):
         q.put((sess, n, t, v[:, 0], v[:, 1], v[:, 2]))
 
 
-def replay_source(path, speed, loop, q, stop, restart):
-    """녹화 파일을 실제 시간 간격대로 한 바퀴씩 큐에 넣음 (라이다 없이 시험·시연)"""
+class ReplayControl:
+    """녹화 재생 조종: 일시정지와 시간 막대로 건너뛰기 (웹·GUI가 바꾸고 재생 스레드가 읽음)"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.paused = False
+        self.ended = False
+        self.duration = 0.0
+        self._seek = None
+
+    def seek(self, t):
+        with self.lock:
+            self._seek = max(0.0, min(float(t), self.duration))
+
+    def take_seek(self):
+        with self.lock:
+            t, self._seek = self._seek, None
+            return t
+
+    def has_seek(self):
+        with self.lock:
+            return self._seek is not None
+
+
+def replay_source(path, speed, loop, q, stop, restart, ctl=None):
+    """녹화 파일을 실제 시간 간격대로 한 바퀴씩 큐에 넣음 (라이다 없이 시험·시연).
+    ctl로 일시정지하고, 원하는 시각으로 건너뛸 수 있음 (뒤로 가면 처음부터 빠르게 다시 계산)."""
+    ctl = ctl or ReplayControl()
     data = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
     cut = np.flatnonzero(np.diff(data[:, 0])) + 1
     scans = np.split(data, cut)
+    t_first = scans[0][0, 1]
+    times = [s[0, 1] - t_first for s in scans]
+    ctl.duration = times[-1]
     sess = 0
     while not stop.is_set():
         sess += 1
         restart.clear()
-        t_first = scans[0][0, 1]
-        wall0 = time.monotonic()
-        for s in scans:
-            if stop.is_set() or restart.is_set():
-                break
-            t = s[0, 1] - t_first
-            wait = wall0 + t / speed - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            q.put((sess, int(s[0, 0]), t, s[:, 2], s[:, 3], s[:, 4]))
+        ctl.ended = False
+        i, fast_to, wall0 = 0, None, None
+        while i < len(scans) and not stop.is_set() and not restart.is_set():
+            target = ctl.take_seek()
+            if target is not None:
+                if i > 0 and target < times[i - 1]:
+                    ctl.seek(target)  # 뒤로 가기: 지도를 처음부터 다시 쌓아야 해서 새로 시작
+                    break
+                fast_to, wall0 = target, None
+            if fast_to is not None and times[i] <= fast_to:
+                while q.qsize() > 2 and not stop.is_set():  # 빨리 감기: 계산이 따라올 만큼만 넣음 (건너뛰는 바퀴 없게)
+                    time.sleep(0.005)
+            else:
+                fast_to = None
+                if ctl.paused:
+                    wall0 = None
+                    time.sleep(0.05)
+                    continue
+                if wall0 is None:
+                    wall0 = time.monotonic() - times[i] / speed
+                wait = wall0 + times[i] / speed - time.monotonic()
+                if wait > 0:
+                    time.sleep(min(wait, 0.05))  # 조금씩 기다려서 일시정지·건너뛰기에 바로 반응
+                    continue
+            s = scans[i]
+            q.put((sess, int(s[0, 0]), times[i], s[:, 2], s[:, 3], s[:, 4]))
+            i += 1
         else:
+            if stop.is_set() or restart.is_set():
+                continue
+            ctl.ended = True
             if not loop:
                 print("재생 끝 (Ctrl + C로 종료, 화면의 '처음부터'로 다시 재생)")
-                restart.wait()
+                while not (stop.is_set() or restart.is_set() or ctl.has_seek()):
+                    time.sleep(0.05)
                 continue
-            time.sleep(3.0)  # 반복 재생: 끝난 지도를 3초 보여주고 다시
+            end = time.monotonic() + 3.0  # 반복 재생: 끝난 지도를 3초 보여주고 다시
+            while time.monotonic() < end and not (stop.is_set() or restart.is_set() or ctl.has_seek()):
+                time.sleep(0.05)
 
 
 # ---------------------------------------------------------------- 계산
@@ -109,6 +162,7 @@ class Live:
         self.save_path = None
         self.reset_flag = threading.Event()
         self.restart_replay = threading.Event()
+        self.ctl = ReplayControl()
         self._new_session(None)
 
     def _new_session(self, src_sess):
@@ -220,6 +274,9 @@ class Live:
                 "rx_age": age,
                 "source": "replay" if self.a.replay else "live",
                 "replay_name": os.path.basename(self.a.replay) if self.a.replay else None,
+                "duration": self.ctl.duration if self.a.replay else None,
+                "paused": self.ctl.paused,
+                "ended": self.ctl.ended,
             }
         return out
 
@@ -259,9 +316,20 @@ def make_handler(live):
                 self._send(404, b"not found", "text/plain")
 
         def do_POST(self):
-            if urlparse(self.path).path == "/reset":
+            u = urlparse(self.path)
+            if u.path == "/reset":
                 live.reset_flag.set()
                 self._send(200, b"ok", "text/plain")
+            elif u.path in ("/pause", "/play"):  # 녹화 재생 일시정지 · 계속
+                live.ctl.paused = u.path == "/pause"
+                self._send(200, b"ok", "text/plain")
+            elif u.path == "/seek":  # 녹화 재생 시간 막대: /seek?t=초
+                try:
+                    live.ctl.seek(float(parse_qs(u.query).get("t", ["0"])[0]))
+                except ValueError:
+                    self._send(400, b"t must be a number", "text/plain")
+                    return
+                self._send(200, b"ok", "text/plain")  # 멈춘 상태였으면 그 시각에서 멈춘 채로 보여 줌
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -317,7 +385,7 @@ def main(argv=None):
     q, stop = queue.Queue(), threading.Event()
     if a.replay:
         src = threading.Thread(target=replay_source, daemon=True,
-                               args=(a.replay, a.speed, a.loop, q, stop, live.restart_replay))
+                               args=(a.replay, a.speed, a.loop, q, stop, live.restart_replay, live.ctl))
     else:
         src = threading.Thread(target=udp_source, args=(a.udp_port, q, stop, a.stdin_stop), daemon=True)
     worker = threading.Thread(target=live.run, args=(q, stop), daemon=True)
