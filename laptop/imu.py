@@ -55,11 +55,15 @@ def auto_start(walk, phone, batches):
     meta = json.loads(path.read_text(encoding="utf-8"))
     if meta["phone"] != Path(phone).name:
         raise ValueError("이 녹화와 연결한 폰 파일이 달라요. 파일을 다시 선택해 주세요.")
+    return float(meta["lidar_unix_s"]) - phone_epoch(batches)
+
+
+def phone_epoch(batches):
     # 폰의 시계는 요청과 응답 중간 시각에서 해당 묶음의 마지막 표본 시각을 빼서 맞춘다.
     clocks = [(a + b) / 2 - t for (a, b), t in batches.items()]
     if len(clocks) < 4 or np.ptp(np.percentile(clocks, [10, 90])) > 0.15:
         raise ValueError("폰 시간 차이가 불안정해요. 실험을 중간에 멈추지 말고 다시 측정해 주세요.")
-    return float(meta["lidar_unix_s"]) - float(np.median(clocks))
+    return float(np.median(clocks))
 
 
 def series(rows, start, end, label):
@@ -83,7 +87,7 @@ def unit(v):
     return v / np.linalg.norm(v)
 
 
-def calibration(t, rate, at=None, acc=None):
+def calibration(t, rate, at=None, acc=None, *, quiet=False):
     """첫 1.5초가 흔들렸으면 초반에 실제로 멈춘 구간을 찾는다. 시간축은 바꾸지 않는다."""
     best = None
     limit = min(6.0, t[-1])
@@ -123,7 +127,8 @@ def calibration(t, rate, at=None, acc=None):
         raise ValueError(f"처음 {limit:.1f}초에 안정된 자이로 구간이 없어요. 같은 녹화의 폰 파일과 시차를 확인하세요. "
                          "2D는 스마트폰 보정을 끄고도 만들 수 있어요.")
     _, begin, bias, v = best
-    print(f"스마트폰 영점 구간 · 라이다 {begin:.1f}~{begin + 1.5:.1f}초")
+    if not quiet:
+        print(f"스마트폰 영점 구간 · 라이다 {begin:.1f}~{begin + 1.5:.1f}초")
     return bias, v, begin
 
 
