@@ -22,7 +22,7 @@ header p{margin:6px 0 0;color:var(--mute);font-size:14px;max-width:70ch}
 #legend i{display:block;width:90px;height:8px;border-radius:4px;background:linear-gradient(90deg,#30123b,#4686fb,#1ae4b6,#a2fc3c,#fabb39,#e4460a,#7a0403)}
 </style>
 <header><h1>{{TITLE}}</h1>
-<p>{{DESC}}</p></header>
+<p>{{DESC}}</p>{{SECTIONS}}</header>
 <div id="view"><div id="load">3D 불러오는 중…</div><div id="legend">0m <i></i> {{TOPZ}}m</div><div id="hint">드래그: 돌리기 · 두 손가락/휠: 확대 · 오른쪽 드래그: 이동</div></div>
 <style>
 .ctl{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;padding:6px max(4vw,16px) 22px;font-size:14px}
@@ -60,7 +60,7 @@ header p{margin:6px 0 0;color:var(--mute);font-size:14px;max-width:70ch}
 <p class="note">{{NOTE}}</p>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
-<script>const PTS="{{PTS}}";const PATH="{{PATH}}";const MAP="{{MAP}}";const TOPZ={{TOPZ}};const floorPose={{FLOOR_POSE}};</script>
+<script>const PTS="{{PTS}}";const PATHS={{PATHS}};const MAP="{{MAP}}";const TOPZ={{TOPZ}};const floorPose={{FLOOR_POSE}};</script>
 <script>
 {
 const view=document.getElementById('view'), load=document.getElementById('load');
@@ -83,8 +83,13 @@ const cut=new THREE.Plane(new THREE.Vector3(0,-1,0),+document.getElementById("cu
 const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(pos,3));g.setAttribute('color',new THREE.BufferAttribute(col,3));
 const mat=new THREE.PointsMaterial({size:2,sizeAttenuation:false,vertexColors:true,clippingPlanes:[cut]});
 scene.add(new THREE.Points(g,mat));
-const pr=dec(PATH),pv=[];for(let i=0;i<pr.length/2;i++)pv.push(new THREE.Vector3(pr[2*i]/100-cx,0.03,-(pr[2*i+1]/100-cy)));
-const pathLine=new THREE.Line(new THREE.BufferGeometry().setFromPoints(pv),new THREE.LineBasicMaterial({color:0x111111}));scene.add(pathLine);
+const pathLine=new THREE.Group();
+for(const data of PATHS){
+ const pr=dec(data),pv=[];
+ for(let i=0;i<pr.length/2;i++)pv.push(new THREE.Vector3(pr[2*i]/100-cx,0.03,-(pr[2*i+1]/100-cy)));
+ pathLine.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pv),new THREE.LineBasicMaterial({color:0x111111})));
+}
+scene.add(pathLine);
 let mapPts=null;if(MAP){const mr=dec(MAP),mp=new Float32Array(mr.length/2*3);for(let i=0;i<mr.length/2;i++){mp[3*i]=mr[2*i]/100;mp[3*i+1]=0.01;mp[3*i+2]=-mr[2*i+1]/100}
  const mg=new THREE.BufferGeometry();mg.setAttribute('position',new THREE.BufferAttribute(mp,3));mapPts=new THREE.Points(mg,new THREE.PointsMaterial({size:floorPose?3:2,sizeAttenuation:false,color:floorPose?0xb43ebe:0x555555}));
  mapPts.position.set(-cx,0,cy);scene.add(mapPts)}

@@ -54,6 +54,18 @@ def room():
 
 
 class FusionTest(unittest.TestCase):
+    def test_still_bias(self):
+        # 시작 시각부터 천천히 돌면 그 이전의 안정된 자이로 표본만 기준으로 삼는다.
+        t = np.arange(0, 10, 0.02)
+        zero = np.zeros(len(t))
+        gyro = np.c_[t, zero, zero, np.where(t < 4, 0.002, 0.060)]
+        accel = np.c_[t, zero, zero, zero + 9.81]
+        rows = {"gyro": gyro, "accel": accel}
+        np.testing.assert_allclose(imu.still_bias(rows, 5, 4), [0, 0, 0.002])
+        accel[:, 1] = np.sin(t * 10)
+        self.assertIsNone(imu.still_bias(rows, 5, 4))
+        self.assertIsNone(imu.still_bias({"gyro": gyro, "accel": []}, 5, 4))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

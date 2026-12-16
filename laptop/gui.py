@@ -2324,7 +2324,8 @@ class App:
             return
         main = next((ln.strip() for ln in lines if ln.startswith("높이 ") and "기울기" in ln), "")
         m = next((re.search(r"천장 높이 약 [\d.]+ ?m", ln) for ln in lines if ln.startswith("확인용:")), None)
-        summary = "\n".join(x for x in [main.split(", 숙인")[0], m.group(0) if m else ""] if x)
+        route = next((ln.strip() for ln in lines if ln.startswith("추정 경로 ·")), "")
+        summary = "\n".join(x for x in [main.split(", 숙인")[0], m.group(0) if m else "", route] if x)
         warn = [ln.strip() for ln in lines if ln.strip().startswith("⚠")]
         hint = "실제 천장과 많이 다르면 '아래로 숙인 쪽'을 바꿔 보세요."
         if any(ln.startswith("높이 자동 추정 ·") for ln in lines):
