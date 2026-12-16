@@ -10,6 +10,7 @@ from scipy.integrate import cumulative_trapezoid
 CALIBRATION_LIMIT = 15.0  # 출발 대기는 최소 6초, 영점 탐색은 최대 15초
 GYRO_NOISE = 0.10  # 손에 든 기기의 축별 각속도 표준편차 허용값(rad/s)
 GAP = 0.25  # 이보다 오래 센서 값이 비면 사이를 추측하지 않는다.
+FACE_DOWN = "폰 화면이 아래를 향하거나 거의 세워져 있어요. 화면이 위를 보게 장착하세요"
 
 
 def options(parser):
@@ -89,11 +90,16 @@ def unit(v):
     return v / np.linalg.norm(v)
 
 
+def face_down(gravity):
+    """중력 크기는 정상인데 화면 쪽(z)이 위를 향하지 않으면 참."""
+    return 8.5 < np.linalg.norm(gravity) < 11.1 and gravity[2] < 1
+
+
 def calibration(t, rate, at=None, acc=None, *, quiet=False):
     """첫 1.5초가 흔들렸으면 초반에 실제로 멈춘 구간을 찾는다. 시간축은 바꾸지 않는다."""
     best = None
     limit = min(CALIBRATION_LIMIT, t[-1])
-    enough = gyro_ok = False
+    enough = gyro_ok = flipped = False
     for begin in np.arange(0, limit - 1.5 + 1e-6, 0.1):
         # 첫 6초에 찾았으면 이후 걷다가 잠시 멈춘 구간으로 바꾸지 않는다.
         if begin > 4.5 and best is not None:
@@ -117,6 +123,8 @@ def calibration(t, rate, at=None, acc=None, *, quiet=False):
                 continue
             v = np.median(a, axis=0)
             shake = np.std(a, axis=0).max()
+            if face_down(v) and shake <= 0.7:
+                flipped = True  # 흔들림이 아니라 장착 방향 문제라서 따로 알린다.
             if not 8.5 < np.linalg.norm(v) < 11.1 or v[2] < 1 or shake > 0.7:
                 continue
             score += shake / 0.7
@@ -130,6 +138,8 @@ def calibration(t, rate, at=None, acc=None, *, quiet=False):
     if best is None:
         if not enough:
             raise ValueError("초반 자이로 표본이 부족해요. 폰에서 측정 개수가 늘어나는지 확인하세요.")
+        if gyro_ok and flipped:
+            raise ValueError(FACE_DOWN + ".")
         if gyro_ok:
             raise ValueError("중력 포함 가속도가 불안정해요. LiDAR IMU 실험과 폰 화면이 위를 향하는지 확인하세요.")
         raise ValueError(f"처음 {limit:.1f}초에 안정된 자이로 구간이 없어요. 같은 녹화의 폰 파일과 시차를 확인하세요. "

@@ -85,10 +85,11 @@ class LiveMotion(imu.Motion):
         if first:
             try:
                 self.bias, initial, begin = imu.calibration(times, rate, at, acc)
-            except ValueError:
+            except ValueError as exc:
                 if times[-1] >= self.timeout:
                     raise
-                self.waiting = f"영점 찾는 중 · 가만히 계세요 ({end:.1f}/{self.timeout:.0f}초)"
+                self.waiting = (imu.FACE_DOWN if imu.FACE_DOWN in str(exc)
+                                else f"영점 찾는 중 · 가만히 계세요 ({end:.1f}/{self.timeout:.0f}초)")
                 return
             if np.linalg.norm(self.bias) > 0.015:
                 stable = imu.still_bias(self.samples, self.start, end)

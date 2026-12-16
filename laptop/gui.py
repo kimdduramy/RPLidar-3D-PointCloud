@@ -1378,7 +1378,7 @@ class App:
         status, text = self.guide.check(st, self.anchors, self.anchor_session, time.time())
         if status == "signal":
             self.signal_time = time.monotonic()
-            self.log("[스마트폰] 6초 영점 확인 · 출발하세요!")
+            self.log("[스마트폰] 영점 확인 · 출발하세요!")
             self.root.bell()
         elif status == "go" and self.signal_time and time.monotonic() - self.signal_time < 8:
             status, text = "signal", self.guide.SIGNAL
@@ -1939,10 +1939,11 @@ class App:
                 return
             self.log("[3D] " + ("시각별 폰 보정 준비" if self.pair_phone else "폰 없이 고정 기울기 사용"))
         if self.pair_phone:
+            from imu import CALIBRATION_LIMIT as imu_limit
             from start_guide import StartGuide
             self.guide = StartGuide(self.live_kind.get(), self.readings)
             self._cue("wait", "라이다 준비 중 · 가만히 계세요")
-            self.log("[스마트폰] 라이다 기준 6초 후 안정 확인 · 출발 신호까지 멈춰 주세요.")
+            self.log(f"[스마트폰] 라이다 기준 6초부터 최대 {imu_limit:.0f}초까지 영점 확인 · 출발 신호까지 멈춰 주세요.")
         self.pi_start_btn.configure(state="disabled")
         self.pi_state.configure(text="녹화 시작하는 중…", foreground="#b05000")
         self.log(f"[파이] 녹화 시작 요청: {name}", "cmd")

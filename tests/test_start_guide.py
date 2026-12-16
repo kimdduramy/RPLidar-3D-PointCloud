@@ -56,6 +56,14 @@ class GuideTest(unittest.TestCase):
     def test_accel(self):
         self.assertEqual(self.feed(76, gravity=0), "error")
 
+    def test_face_down(self):
+        # 6초 전에도 바로 알리고, 화면을 위로 돌리면 다시 영점을 찾는다.
+        self.assertEqual(self.feed(10, gravity=-9.25), "error")
+        self.assertIn("화면이 아래", self.guide.check(self.st, self.anchors, "42", 100.01 + 2)[1])
+        self.assertEqual(self.feed(31, gravity=-9.25), "error")
+        self.assertFalse(self.guide.failed)
+        self.assertEqual(self.feed(40), "signal")
+
     def test_data_gap(self):
         self.assertEqual(self.feed(31, gap=True), "error")
 

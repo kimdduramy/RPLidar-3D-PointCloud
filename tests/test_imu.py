@@ -122,6 +122,16 @@ class FusionTest(unittest.TestCase):
         up = imu.gravity(t, rate - bias, t, acc, v, begin)
         np.testing.assert_allclose(up, acc / 9.81, atol=1e-5)
 
+    def test_face_down(self):
+        """흔들림이 아니라 화면이 아래를 향한 경우는 장착 방향을 알려 준다."""
+        t = np.arange(301) / 50
+        rate = np.zeros((len(t), 3))
+        acc = np.tile([0.0, -3.2, -9.25], (len(t), 1))
+        with self.assertRaisesRegex(ValueError, "화면이 아래를 향하거나"):
+            imu.calibration(t, rate, t, acc)
+        acc[:, 2] = 9.25
+        self.assertEqual(imu.calibration(t, rate, t, acc, quiet=True)[2], 0)
+
     def test_no_still(self):
         t = np.arange(901) / 50
         rate = np.zeros((len(t), 3))
