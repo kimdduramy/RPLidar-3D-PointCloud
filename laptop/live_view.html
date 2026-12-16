@@ -146,7 +146,10 @@ function update(st) {
     st.source === "replay" ? `녹화 재생: ${st.replay_name}` : "실시간 (파이에서 받는 중)";
 
   const warn = document.getElementById("warn");
-  if (st.rx_age == null) {
+  if (st.paused) {
+    setStatus("#aaa", "일시정지 (노트북에서 멈춤)");
+    warn.style.display = "none";
+  } else if (st.rx_age == null) {
     setStatus("#aaa", st.source === "replay" ? "재생 준비 중" : "라이다 기다리는 중 — 파이에서 --live로 녹화를 시작하세요");
     warn.style.display = "none";
   } else if (st.rx_age > 2) {
