@@ -144,7 +144,15 @@ def visible_path(poses):
     return xy
 
 
-def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, floor_pose=None, nav=""):
+def angle_samples(motion, times):
+    """각 바퀴 끝의 자세를 표시용으로 남긴다. 실제 점은 한 바퀴 안에서도 따로 보정한다."""
+    if motion is None:
+        return []
+    pitch, roll = np.degrees(motion.attitude(times))
+    return np.round(np.column_stack([times, pitch, roll]), 3).tolist()
+
+
+def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, floor_pose=None, nav="", angles=None):
     rng = np.random.default_rng(0)
     if len(P) > max_points:
         P = P[rng.choice(len(P), max_points, replace=False)]
@@ -156,7 +164,7 @@ def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, 
     valid = np.isfinite(path_xy).all(axis=1)
     runs = np.split(path_xy, np.flatnonzero(valid[1:] != valid[:-1]) + 1)
     paths = [b64_int16(run) for run in runs if len(run) and np.isfinite(run[0]).all()]
-    rep = {"{{PTS}}": b64_int16(P), "{{PATHS}}": json.dumps(paths), "{{SECTIONS}}": nav,
+    rep = {"{{ANGLES}}": json.dumps(angles or [], allow_nan=False), "{{PTS}}": b64_int16(P), "{{PATHS}}": json.dumps(paths), "{{SECTIONS}}": nav,
            "{{MAP}}": b64_int16(map_xy) if map_xy is not None else "",
            "{{TOPZ}}": str(top), "{{CUTMAX}}": f"{top + 0.7:.2f}",
            "{{FLOOR_POSE}}": json.dumps(floor_pose.tolist() if floor_pose is not None else None),
@@ -241,6 +249,7 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
 
     scans = load_walk(a.file)
+    height_note = ""
     single = not a.poses
     # 기울기 기록(--phone)만 있어도 한 번 걷기를 할 수 있다: 바퀴·빔마다 그 시각의 기울기를 쓴다.
     tilt_log = single and bool(a.phone) and not a.imu
@@ -291,9 +300,13 @@ def main(argv=None):
             except ValueError as exc:
                 sys.exit(f"높이 자동 추정 중단 · {exc}")
             print(f"높이 자동 추정 · {a.height:.2f} m · {len(scans)}바퀴 중 {hits}바퀴의 바닥을 기준으로 고정")
+            if hits < len(scans) * 0.15:
+                height_note = (f"바닥으로 판단한 바퀴가 {hits}/{len(scans)}개로 적어요. "
+                               "실제 라이다 높이와 다르면 높이를 직접 입력하세요. ")
+                print("  ⚠ " + height_note)
         if not np.isfinite(a.height) or a.height <= 0:
             sys.exit("높이를 계산하지 못했어요. 라이다 높이를 직접 입력하세요.")
-        tilt_txt = f"스마트폰 기울기 중앙값 {tilt_mid:.1f}° (앞뒤·좌우 보정)"
+        tilt_txt = f"스마트폰 기울기 시각별 보정 (앞뒤 중앙값 {tilt_mid:.1f}°)"
         tilt_of = None
     elif a.phone:
         pt, pv = load_phone_tilt(a.phone, a.phone_col, a.phone_offset, a.phone_zero)
@@ -344,7 +357,8 @@ def main(argv=None):
                 save_trajectory(names[i] + "_traj.csv", rows)
                 write_ply(names[i] + "_3d.ply", points)
                 write_viewer(names[i] + "_3d.html", points, visible_path(rows), None,
-                             title=f"부분 결과 · {i+1}구간", desc="이 구간의 첫 위치가 원점이에요.",
+                             title=f"부분 결과 · {i+1}구간", desc=height_note + f"이 구간의 첫 위치가 원점이에요. 높이 {a.height} m 고정 · {tilt_txt}",
+                             angles=angle_samples(a.motion, rows[:, 1]),
                              note="다른 구간과 위치를 맞추지 않았어요.", nav=segment_nav(names, parts, i))
                 print(f"  별도 구간 저장 · {names[i]}_3d.html")
             scans = scans[path_offset:path_offset + len(poses)]
@@ -375,10 +389,19 @@ def main(argv=None):
         info += f"바닥 지도 {os.path.basename(a.map)} · {hint} "
         print(f"2D 바닥 지도 · {os.path.basename(a.map)} · {hint}")
     write_ply(base + ".ply", P)
-    write_png(base + ".png", P, poses, f"{name} | height {a.height} m, tilt {tilt_mid:.0f}° | poses: {'single pass' if single else src}", floor)
+    samples = angle_samples(a.motion, [s[0] for s in scans])
+    label = f"tilt {tilt_mid:.0f}°"
+    if samples:
+        pitch, roll = np.asarray(samples)[:, 1:].T
+        label = f"pitch {pitch.min():.1f} to {pitch.max():.1f}°"
+        tilt_txt = (f"점마다 측정 시각에 맞춰 폰 기울기를 반영했어요. 이 구간의 바퀴 끝 기준 "
+                    f"앞뒤 {pitch.min():.1f}~{pitch.max():.1f}°, 좌우 {roll.min():.1f}~{roll.max():.1f}°")
+        print(tilt_txt)
+    write_png(base + ".png", P, poses, f"{name} | height {a.height} m, {label} | poses: {'single pass' if single else src}", floor)
     write_viewer(base + ".html", P, visible_path(poses), map_xy,
-                 title=f"{name} 3D 스캔", nav=nav,
-                 desc=partial + (route_summary + " · " if single else "") + f"높이 {a.height}m에서 {tilt_txt}로 숙여 찍은 단면을 {src}에 맞춰 쌓았어요. 색은 높이예요.",
+                 title=f"{name} 3D 스캔", nav=nav, angles=samples,
+                 desc=partial + (route_summary + " · " if single else "")
+                 + height_note + f"높이 {a.height} m 고정 · {tilt_txt}. {src}에 맞춰 쌓았어요. 색은 높이예요.",
                  floor_pose=floor_pose,
                  note=(info + "\"위에서 자르기\"를 내리면 천장이 사라지고 안쪽이 보여요. "
                        + ("위치를 다른 녹화에서 시간 비율로 빌려 와서 벽이 조금 번져 보일 수 있어요."
