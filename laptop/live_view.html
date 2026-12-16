@@ -22,6 +22,8 @@
   #legend { position: absolute; left: 10px; bottom: 10px; background: rgba(255,255,255,.9); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13px; color: var(--sub); line-height: 1.6; }
   #legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; vertical-align: middle; border-radius: 2px; }
   #warn { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: 92%; padding: 12px 18px; border-radius: 12px; background: var(--bad); color: #fff; font-size: 18px; font-weight: 700; text-align: center; display: none; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+  .legend3 { position: absolute; left: 10px; bottom: 10px; background: rgba(255,255,255,.9); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13px; color: var(--sub); line-height: 1.6; }
+  .legend3 i { display: inline-block; width: 10px; height: 10px; margin: 0 4px; vertical-align: middle; border-radius: 2px; }
   #title { position: absolute; left: 10px; top: 10px; font-size: 13px; color: var(--sub); }
 </style>
 </head>
@@ -38,12 +40,15 @@
     <canvas id="cv"></canvas>
     <div id="title"></div>
     <div id="warn"></div>
+    <div id="legend3" style="display:none" class="legend3">색 = 높이 · <i style="background:#46107a"></i>바닥 → <i style="background:#b01a05"></i>천장<br>손가락으로 끌면 돌아가요</div>
     <div id="legend">
       <div><i style="background:#1d2330"></i>벽 (라이다가 찍은 점)</div>
       <div><i style="background:#2f6fde"></i>걸어간 길 · <i style="background:#d63b3b"></i>지금 위치</div>
       <div>격자 한 칸 = 1 m</div>
     </div>
     <div id="tools">
+      <button id="bView" style="display:none">위에서</button>
+      <button id="bCeil" style="display:none" class="on">천장 숨김</button>
       <button id="bFollow">따라가기</button>
       <button id="bIn">＋</button>
       <button id="bOut">－</button>
@@ -85,8 +90,72 @@ function view(W, H) {
   return { cx: center[0], cy: center[1], s: scaleNow / 100 }; // s: 화면 px / cm
 }
 
+// ---------------- 3D (기울여 든 라이다, live2d.py --3d)
+const LUT = [[48,18,59],[70,107,227],[41,187,236],[49,242,153],[163,253,61],[237,208,58],[251,128,34],[208,47,5],[122,4,3]];
+let az = -30, el = 35, spin = true, top3 = false, hideCeil = true, drag = null;
+function is3d() { return last && last.mode === "3d"; }
+function ceilCut() { return last.ceiling ? last.ceiling * 100 - 25 : ((last.height || 1.5) + 0.9) * 100; }
+function proj(x, y, z) {  // cm → 화면 평면 (u, v)
+  if (top3) return [x, y];
+  const a = az * Math.PI / 180, e = el * Math.PI / 180;
+  const rx = x * Math.cos(a) - y * Math.sin(a), ry = x * Math.sin(a) + y * Math.cos(a);
+  return [rx, ry * Math.sin(e) + z * Math.cos(e)];
+}
+function draw3d(W, H) {
+  ctx.fillStyle = "#15181d"; ctx.fillRect(0, 0, W, H);
+  if (spin && !top3 && !drag) az = (az + 0.25) % 360;
+  const cut = hideCeil ? ceilCut() : Infinity, topZ = Math.max(hideCeil ? cut : (last.ceiling || 3) * 100, 100);
+  const hz = (last.height || 1.5) * 100;
+  const stride = Math.max(1, Math.floor(mapPts.length / 25000));  // 핸드폰이 느려지지 않게
+  const U = [], V = [], C = [];
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  for (let i = 0; i < mapPts.length; i += stride) {
+    const p = mapPts[i];
+    if (p[2] >= cut) continue;
+    const q = proj(p[0], p[1], p[2]);
+    U.push(q[0]); V.push(q[1]); C.push(Math.max(0, Math.min(1, p[2] / topZ)));
+    if (q[0] < u0) u0 = q[0]; if (q[0] > u1) u1 = q[0]; if (q[1] < v0) v0 = q[1]; if (q[1] > v1) v1 = q[1];
+  }
+  const tr = traj.map(p => proj(p[0], p[1], hz));
+  for (const q of tr) { if (q[0] < u0) u0 = q[0]; if (q[0] > u1) u1 = q[0]; if (q[1] < v0) v0 = q[1]; if (q[1] > v1) v1 = q[1]; }
+  let cx = 0, cy = 0, s = 40;
+  if (u0 < Infinity) { cx = (u0 + u1) / 2; cy = (v0 + v1) / 2; s = Math.min(W / Math.max(u1 - u0 + 100, 300), H / Math.max(v1 - v0 + 100, 300)) * 100; }
+  s *= zoom;
+  if (center === null) { center = [cx, cy]; scaleNow = s; }
+  center = [center[0] + (cx - center[0]) * 0.2, center[1] + (cy - center[1]) * 0.2];
+  scaleNow = scaleNow + (s - scaleNow) * 0.2;
+  const k = scaleNow / 100, r = window.devicePixelRatio || 1;
+  const img = ctx.getImageData(0, 0, cv.width, cv.height), d = img.data, w = cv.width, h = cv.height;
+  const sz = Math.max(2, Math.round(2 * r));
+  for (let i = 0; i < U.length; i++) {
+    const x = Math.round((W / 2 + (U[i] - center[0]) * k) * r), y = Math.round((H / 2 - (V[i] - center[1]) * k) * r);
+    if (x < 0 || y < 0 || x >= w - sz || y >= h - sz) continue;
+    const f = C[i] * (LUT.length - 1), j = Math.min(Math.floor(f), LUT.length - 2), t = f - j;
+    const R = LUT[j][0] * (1 - t) + LUT[j + 1][0] * t, G = LUT[j][1] * (1 - t) + LUT[j + 1][1] * t, B = LUT[j][2] * (1 - t) + LUT[j + 1][2] * t;
+    for (let dy = 0; dy < sz; dy++) for (let dx = 0; dx < sz; dx++) {
+      const o = ((y + dy) * w + x + dx) * 4; d[o] = R; d[o + 1] = G; d[o + 2] = B; d[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const X = q => W / 2 + (q[0] - center[0]) * k, Y = q => H / 2 - (q[1] - center[1]) * k;
+  if (tr.length > 1) {
+    ctx.strokeStyle = "#ffb547"; ctx.lineWidth = 2.5; ctx.lineJoin = "round"; ctx.beginPath();
+    ctx.moveTo(X(tr[0]), Y(tr[0])); for (const q of tr) ctx.lineTo(X(q), Y(q)); ctx.stroke();
+    const q = tr[tr.length - 1];
+    ctx.fillStyle = "#ffb547"; ctx.beginPath(); ctx.arc(X(q), Y(q), 7, 0, 7); ctx.fill();
+  }
+}
+cv.addEventListener("pointerdown", e => { if (is3d() && !top3) { drag = [e.clientX, e.clientY]; spin = false; } });
+cv.addEventListener("pointermove", e => {
+  if (!drag) return;
+  az = (az - (e.clientX - drag[0]) * 0.5) % 360; el = Math.min(85, Math.max(5, el + (e.clientY - drag[1]) * 0.4));
+  drag = [e.clientX, e.clientY];
+});
+window.addEventListener("pointerup", () => { drag = null; });
+
 function draw() {
   const W = cv.clientWidth, H = cv.clientHeight;
+  if (is3d()) { draw3d(W, H); return; }
   ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
   const v = view(W, H);
   const X = x => W / 2 + (x - v.cx) * v.s, Y = y => H / 2 - (y - v.cy) * v.s;
@@ -143,10 +212,23 @@ function update(st) {
   document.getElementById("lost").textContent = st.n_lost + "개";
   document.getElementById("npts").textContent = st.n_map + "개";
   document.getElementById("title").textContent =
-    st.source === "replay" ? `녹화 재생: ${st.replay_name}` : "실시간 (파이에서 받는 중)";
+    (st.source === "replay" ? `녹화 재생: ${st.replay_name}` : "실시간 (파이에서 받는 중)")
+    + (st.mode === "3d" && st.tilt != null ? ` · 3D 기울기 ${Math.round(st.tilt)}°, 라이다 높이 ${st.height} m` : "");
+  const three = st.mode === "3d";
+  document.getElementById("legend").style.display = three ? "none" : "";
+  document.getElementById("legend3").style.display = three ? "" : "none";
+  document.getElementById("bView").style.display = three ? "" : "none";
+  document.getElementById("bCeil").style.display = three ? "" : "none";
+  document.getElementById("bFollow").style.display = three ? "none" : "";
 
   const warn = document.getElementById("warn");
-  if (st.paused) {
+  if (three && st.error3d && st.rx_age != null && st.rx_age <= 2) {
+    setStatus("var(--bad)", st.error3d);
+    warn.style.display = "none";
+  } else if (three && st.tilt == null && st.rx_age != null && st.rx_age <= 2) {
+    setStatus("var(--warn)", `기울기 재는 중 — 기울인 채로 가만히 (${st.warmup}/${st.warmup_need})`);
+    warn.style.display = "none";
+  } else if (st.paused) {
     setStatus("#aaa", "일시정지 (노트북에서 멈춤)");
     warn.style.display = "none";
   } else if (st.rx_age == null) {
@@ -186,6 +268,10 @@ async function poll() {
 function frame() { draw(); requestAnimationFrame(frame); }
 
 document.getElementById("bFollow").onclick = e => { follow = !follow; zoom = 1; e.target.classList.toggle("on", follow); };
+document.getElementById("bView").onclick = e => {
+  top3 = !top3; center = null; e.target.textContent = top3 ? "비스듬히" : "위에서";
+};
+document.getElementById("bCeil").onclick = e => { hideCeil = !hideCeil; center = null; e.target.classList.toggle("on", hideCeil); };
 document.getElementById("bIn").onclick = () => { zoom *= 1.4; };
 document.getElementById("bOut").onclick = () => { zoom /= 1.4; };
 document.getElementById("bReset").onclick = async () => {

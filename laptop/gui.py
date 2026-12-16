@@ -33,6 +33,11 @@ from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+
+try:
+    import numpy as np  # 3D 실시간 지도 그리기에만 씀 (없어도 GUI는 켜져서 설치 안내를 보여줌)
+except ImportError:
+    np = None
 import tkinter.font as tkfont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -76,6 +81,18 @@ UPDATE_FILES = ("README.md", "CLAUDE.md", "AGENTS.md", "run_gui.bat", "run_live.
 WARN_BG = "#fff3b0"
 ERR_FG = "#c00000"
 # 녹화 화면의 실시간 지도 색 (핸드폰 화면 live_view.html과 비슷하게)
+HEIGHT_LUT = None if np is None else np.array([[48, 18, 59], [70, 107, 227], [41, 187, 236], [49, 242, 153], [163, 253, 61],
+                       [237, 208, 58], [251, 128, 34], [208, 47, 5], [122, 4, 3]], dtype=float)
+
+
+def height_colors(f):
+    """0~1 높이 비율 → RGB (바닥 보라·파랑 → 천장 빨강)"""
+    f = np.clip(np.asarray(f, float), 0, 1) * (len(HEIGHT_LUT) - 1)
+    i = np.minimum(f.astype(int), len(HEIGHT_LUT) - 2)
+    w = (f - i)[:, None]
+    return (HEIGHT_LUT[i] * (1 - w) + HEIGHT_LUT[i + 1] * w).astype(np.uint8)
+
+
 MAP_BG, MAP_PT, MAP_PATH, MAP_DIM, MAP_BAD = "#15181D", "#5FB3FF", "#FFB547", "#C9CED6", "#FF6B5E"
 NO_INTERNET = 99  # 업데이트 작업이 돌려주는 "인터넷 안 됨" 코드
 
@@ -1020,6 +1037,22 @@ class App:
         for val, text in (("live", "라즈베리파이로 측정"), ("replay", "녹화 재생 (라이다 없이)")):
             ttk.Radiobutton(bar, text=text, value=val, variable=self.live_mode, style="Seg.Toolbutton",
                             command=self._on_mode_click).pack(side="left", padx=(0, 6))
+        ttk.Label(bar, text="지도", foreground="#555").pack(side="left", padx=(18, 6))
+        self.live_kind = tk.StringVar(value="2d")
+        self._kind_prev = "2d"
+        for val, text in (("2d", "2D (수평으로 들기)"), ("3d", "3D (기울여 들기)")):
+            ttk.Radiobutton(bar, text=text, value=val, variable=self.live_kind, style="Seg.Toolbutton",
+                            command=self._on_kind_click).pack(side="left", padx=(0, 6))
+        # 3D일 때만 보이는 보기 방법 (오른쪽 끝)
+        self.view_bar = ttk.Frame(bar)
+        self.map_view3 = tk.StringVar(value="3d")
+        self.map_hide_ceil = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.view_bar, text="천장 숨기기", variable=self.map_hide_ceil,
+                        command=lambda: self._map_redraw(refit=True)).pack(side="right", padx=(8, 0))
+        for val, text in (("3d", "비스듬히"), ("top", "위에서")):
+            ttk.Radiobutton(self.view_bar, text=text, value=val, variable=self.map_view3, style="Seg.Toolbutton",
+                            command=lambda: self._map_redraw(refit=True)).pack(side="right", padx=(6, 0))
+        ttk.Label(self.view_bar, text="보기", foreground="#555").pack(side="right")
 
         # 상태 세 칸: 파이 · 실시간 지도 · 핸드폰 센서
         tiles = ttk.Frame(page)
@@ -1066,6 +1099,11 @@ class App:
         self.map_cv = tk.Canvas(mapf, background=MAP_BG, highlightthickness=0, height=300)
         self.map_cv.grid(row=0, column=0, sticky="nsew")
         self.map_cv.bind("<Configure>", lambda e: self._map_redraw(refit=True))
+        self.map_cv.bind("<ButtonPress-1>", self._map_press)
+        self.map_cv.bind("<B1-Motion>", self._map_drag)
+        self.map_az, self.map_el = -30.0, 35.0  # 3D 보기 방향 (도)
+        self.map_drag_at = None
+        self.map_redraw_wait = False
 
         self.rec_bar_pi = ttk.Frame(mapf, padding=(0, 8))
         self.rec_bar_pi.grid(row=1, column=0, sticky="we")
@@ -1136,6 +1174,22 @@ class App:
         ttk.Entry(sp, textvariable=self.live_speed, width=5).pack(side="left")
         self._hint(self.live_rp, "장비에 문제가 있을 때 예전 녹화를 실제 속도로 다시 보여줘요.", 270).grid(
             row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        self.live_3d = self._card(side, "3D 설정")
+        self.live_3d.columnconfigure(1, weight=1)
+        self.live_ceiling = tk.StringVar()
+        self.live_height = tk.StringVar(value="1.5")
+        self.live_down180 = tk.BooleanVar(value=False)
+        ttk.Label(self.live_3d, text="천장 높이 (m)").grid(row=0, column=0, sticky="w")
+        ttk.Entry(self.live_3d, textvariable=self.live_ceiling, width=7).grid(row=0, column=1, sticky="w", padx=6)
+        ttk.Label(self.live_3d, text="라이다 높이 (m)").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Entry(self.live_3d, textvariable=self.live_height, width=7).grid(row=1, column=1, sticky="w", padx=6,
+                                                                            pady=(4, 0))
+        ttk.Checkbutton(self.live_3d, text="반대쪽으로 숙임 (3D가 거꾸로면 체크)",
+                        variable=self.live_down180).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self._hint(self.live_3d, "라이다를 앞으로 숙여 들고 걸어요. 시작하고 2초는 그 자세로 가만히 (기울기 재기). "
+                   "천장 높이를 넣으면 기울기·라이다 높이를 저절로 맞춰요.", 270).grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         self.rec_steps = self._hint(side, "", 280)
         self.rec_steps.pack(anchor="w", pady=(12, 0))
@@ -1227,6 +1281,8 @@ class App:
         self.map_last = None
         self.map_view = None
         self.map_fail = 0
+        self.map_np = np.zeros((0, 3))
+        self.map_img = None
 
     def _map_tick(self):
         if self.closing:
@@ -1269,6 +1325,9 @@ class App:
             self.map_traj, refit = [], True
         self.map_last = st
         self._rp_sync(st)
+        if self._is3d():
+            self._map_redraw(refit=refit)
+            return
         if refit or self.map_view is None or self._map_outside(new + [tuple(p[:2]) for p in self.map_traj[-3:]]):
             self._map_redraw(refit=True)
         else:
@@ -1312,11 +1371,99 @@ class App:
                    else "실시간 지도가 꺼져 있어요\n[● 녹화 시작]을 누르면 저절로 켜져요")
             cv.create_text(w / 2, h / 2, text=msg, fill=MAP_DIM, font=self.big_font, justify="center")
             return
-        if refit or self.map_view is None:
-            self._map_fit()
-        self._map_draw_points(self.map_pts)
+        if self._is3d():
+            self._map_draw3d(refit)
+        else:
+            if refit or self.map_view is None:
+                self._map_fit()
+            self._map_draw_points(self.map_pts)
         self._map_draw_path()
         self._map_draw_status()
+
+    # 3D 지도: 점이 많아서 캔버스 도형 대신 그림 한 장(numpy → PPM)으로 그려요
+    def _is3d(self):
+        return np is not None and bool(self.map_last and self.map_last.get("mode") == "3d")
+
+    def _map_proj(self, P):
+        """[x, y, z](cm) 배열 → 화면 평면 (u, v)와 깊이 (큰 값 = 멀리)"""
+        if self.map_view3.get() == "top":
+            return P[:, 0], P[:, 1], -P[:, 2]
+        az, el = math.radians(self.map_az), math.radians(self.map_el)
+        x = P[:, 0] * math.cos(az) - P[:, 1] * math.sin(az)
+        y = P[:, 0] * math.sin(az) + P[:, 1] * math.cos(az)
+        return x, y * math.sin(el) + P[:, 2] * math.cos(el), y * math.cos(el) - P[:, 2] * math.sin(el)
+
+    def _map_ceil_cut(self):
+        st = self.map_last or {}
+        if st.get("ceiling"):
+            return st["ceiling"] * 100 - 25
+        return ((st.get("height") or 1.5) + 0.9) * 100
+
+    def _map_draw3d(self, refit):
+        cv = self.map_cv
+        if len(self.map_np) != len(self.map_pts):
+            new = self.map_pts[len(self.map_np):]
+            self.map_np = np.vstack([self.map_np, np.array(new, dtype=float).reshape(-1, 3)])
+        P = self.map_np
+        if self.map_hide_ceil.get() and len(P):
+            P = P[P[:, 2] < self._map_ceil_cut()]
+        st = self.map_last or {}
+        h_lidar = (st.get("height") or 1.5) * 100
+        tr = np.array([[p[0], p[1], h_lidar] for p in self.map_traj], dtype=float).reshape(-1, 3)
+        u, v, depth = self._map_proj(P)
+        tu, tv, _ = self._map_proj(tr)
+        w, h = max(cv.winfo_width(), 60), max(cv.winfo_height(), 60)
+        allu, allv = np.r_[u, tu], np.r_[v, tv]
+        if refit or self.map_view is None or self.map_view3.get() != "top":
+            self.map_view = None
+        elif len(allu):
+            cx, cy, k = self.map_view
+            sx, sy = w / 2 + (allu - cx) * k, h / 2 + 16 - (allv - cy) * k
+            if ((sx < 10) | (sx > w - 10) | (sy < 52) | (sy > h - 10)).any():
+                self.map_view = None
+        if self.map_view is None:
+            if len(allu):
+                lo_u, hi_u = np.percentile(allu, [1, 99]) if len(allu) > 200 else (allu.min(), allu.max())
+                lo_v, hi_v = np.percentile(allv, [1, 99]) if len(allv) > 200 else (allv.min(), allv.max())
+                du, dv = max(hi_u - lo_u, 300), max(hi_v - lo_v, 300)
+                k = 0.85 * min((w - 40) / du, (h - 80) / dv)
+                self.map_view = ((hi_u + lo_u) / 2, (hi_v + lo_v) / 2, k)
+            else:
+                self.map_view = (0.0, 0.0, min(w, h) / 800)
+        cx, cy, k = self.map_view
+        img = np.empty((h, w, 3), np.uint8)
+        img[:] = (0x15, 0x18, 0x1D)
+        if len(P):
+            order = np.argsort(-depth)  # 먼 점부터 칠해서 가까운 점이 위에 보이게
+            sx = (w / 2 + (u[order] - cx) * k).astype(int)
+            sy = (h / 2 + 16 - (v[order] - cy) * k).astype(int)
+            top = max(self._map_ceil_cut() if self.map_hide_ceil.get() else (st.get("ceiling") or 3.0) * 100, 100)
+            col = height_colors(P[order, 2] / top)
+            ok = (sx >= 0) & (sx < w - 1) & (sy >= 0) & (sy < h - 1)
+            sx, sy, col = sx[ok], sy[ok], col[ok]
+            for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+                img[sy + dy, sx + dx] = col
+        self.map_img = tk.PhotoImage(data=b"P6 %d %d 255\n" % (w, h) + img.tobytes(), format="PPM")
+        cv.delete("all")
+        cv.create_image(0, 0, anchor="nw", image=self.map_img, tags="pt")
+
+    def _map_press(self, e):
+        self.map_drag_at = (e.x, e.y)
+
+    def _map_drag(self, e):
+        if not self._is3d() or self.map_view3.get() != "3d" or self.map_drag_at is None:
+            return
+        x0, y0 = self.map_drag_at
+        self.map_drag_at = (e.x, e.y)
+        self.map_az = (self.map_az - (e.x - x0) * 0.5) % 360
+        self.map_el = min(85.0, max(5.0, self.map_el + (e.y - y0) * 0.4))
+        if not self.map_redraw_wait:  # 끄는 동안 너무 자주 다시 그리지 않게
+            self.map_redraw_wait = True
+
+            def go():
+                self.map_redraw_wait = False
+                self._map_redraw(refit=True)
+            self.root.after(30, go)
 
     def _map_draw_points(self, pts):
         cv = self.map_cv
@@ -1329,14 +1476,25 @@ class App:
     def _map_draw_path(self):
         cv = self.map_cv
         cv.delete("path")
-        xy = [c for p in self.map_traj for c in self._map_xy(p[0], p[1])]
+        if self._is3d():
+            hz = ((self.map_last or {}).get("height") or 1.5) * 100
+            tr = np.array([[p[0], p[1], hz] for p in self.map_traj], dtype=float).reshape(-1, 3)
+            u, v, _ = self._map_proj(tr)
+            to_xy = lambda x, y: self._map_xy(*(float(c[0]) for c in self._map_proj(np.array([[x, y, hz]]))[:2]))  # noqa: E731
+            xy = [c for a, b in zip(u, v) for c in self._map_xy(a, b)]
+        else:
+            to_xy = self._map_xy
+            xy = [c for p in self.map_traj for c in self._map_xy(p[0], p[1])]
         if len(xy) >= 4:
             cv.create_line(*xy, fill=MAP_PATH, width=2, tags="path")
         pose = self.map_last and self.map_last.get("pose")
         if pose:
-            sx, sy = self._map_xy(pose[0] * 100, pose[1] * 100)
+            x, y = pose[0] * 100, pose[1] * 100
             a = math.radians(pose[2])
-            cv.create_line(sx, sy, sx + 18 * math.cos(a), sy - 18 * math.sin(a), fill=MAP_PATH, width=3, tags="path")
+            sx, sy = to_xy(x, y)
+            ex, ey = to_xy(x + 35 * math.cos(a), y + 35 * math.sin(a))
+            n = math.hypot(ex - sx, ey - sy) or 1
+            cv.create_line(sx, sy, sx + 18 * (ex - sx) / n, sy + 18 * (ey - sy) / n, fill=MAP_PATH, width=3, tags="path")
             cv.create_oval(sx - 6, sy - 6, sx + 6, sy + 6, fill=MAP_PATH, outline="", tags="path")
 
     def _map_draw_status(self):
@@ -1355,16 +1513,26 @@ class App:
             msg, col = ("재생 준비 중" if replay else "라이다 기다리는 중 — [● 녹화 시작]을 눌러요"), MAP_DIM
         elif age > 2:
             msg, col = ("재생 끝" if replay else "측정값이 안 와요 — 파이 녹화가 멈췄거나 와이파이가 끊겼어요"), MAP_DIM
+        elif st.get("mode") == "3d" and st.get("error3d"):
+            msg, col = st["error3d"], MAP_BAD
+        elif st.get("mode") == "3d" and st.get("tilt") is None:
+            msg, col = (f"기울기 재는 중 — 기울인 채로 가만히 ({st.get('warmup', 0)}/{st.get('warmup_need', 15)})",
+                        MAP_PATH)
         elif (st.get("lost_run") or 0) >= 10:
             msg, col = "위치를 놓쳤어요 — 왔던 길로 천천히 돌아가 보세요", MAP_BAD
         else:
             score = st.get("score") or 0
-            msg = f"지도 그리는 중 · {int(t // 60)}:{int(t % 60):02d} · 일치율 {round(score * 100)}%"
+            msg = (f"{'3D' if st.get('mode') == '3d' else '지도'} 그리는 중 · {int(t // 60)}:{int(t % 60):02d}"
+                   f" · 일치율 {round(score * 100)}%")
             col = "#7BD88F" if score >= 0.7 else MAP_PATH if score >= 0.35 else MAP_BAD
             if score < 0.7:
                 msg += " — 천천히"
         src = f"녹화 재생: {st.get('replay_name')}" if replay else "실시간 (파이에서 받는 중)"
-        self._map_status(msg, col, f"{src} · 지도 점 {st.get('n_map', 0)}개 · 위치 놓친 바퀴 {st.get('n_lost', 0)}개")
+        sub = f"{src} · 지도 점 {st.get('n_map', 0)}개 · 위치 놓친 바퀴 {st.get('n_lost', 0)}개"
+        if st.get("mode") == "3d" and st.get("tilt") is not None:
+            sub = (f"{src} · 3D 기울기 {st['tilt']:.0f}°, 라이다 높이 {st.get('height')} m · 3D 점 {st.get('n_map', 0)}개"
+                   + (" · 끌면 돌아가요" if self.map_view3.get() == "3d" else ""))
+        self._map_status(msg, col, sub)
 
     def _map_status(self, msg, color, sub):
         cv = self.map_cv
@@ -1389,6 +1557,23 @@ class App:
                 return
             self.live_stop()
         self._mode_prev = new
+        self._live_mode_changed()
+
+    def _on_kind_click(self):
+        """2D/3D 지도 바꾸기: 켜져 있으면 끄고 바꿀지 물어봄"""
+        new = self.live_kind.get()
+        if new == self._kind_prev:
+            return
+        if self.pi_recording:
+            messagebox.showwarning("지도 바꾸기", "파이가 녹화 중이에요. 먼저 [■ 녹화 끝]을 눌러 주세요.", parent=self.root)
+            self.live_kind.set(self._kind_prev)
+            return
+        if self.live_proc is not None:
+            if not messagebox.askyesno("지도 바꾸기", "지금 켜져 있는 지도를 끄고 바꿀까요?", parent=self.root):
+                self.live_kind.set(self._kind_prev)
+                return
+            self.live_stop()
+        self._kind_prev = new
         self._live_mode_changed()
 
     def go_3d(self):
@@ -1774,6 +1959,11 @@ class App:
         for w in (self.live_pi, self.live_rp):
             w.pack_forget()
         (self.live_pi if live else self.live_rp).pack(fill="x", before=self.rec_steps)
+        self.live_3d.pack_forget()
+        self.view_bar.pack_forget()
+        if self.live_kind.get() == "3d":
+            self.live_3d.pack(fill="x", pady=(8, 0), before=self.rec_steps)
+            self.view_bar.pack(side="right")
         (self.rec_bar_rp if live else self.rec_bar_pi).grid_remove()
         (self.rec_bar_pi if live else self.rec_bar_rp).grid()
         if live:
@@ -1790,6 +1980,8 @@ class App:
                      "3. [일시정지]로 멈추고, 시간 막대를 끌어 원하는 순간으로 가요\n"
                      "4. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작\n\n"
                      "녹화 목록의 [▶ 시간 순서로 다시 보기]를 눌러도 여기로 와요.")
+        if self.live_kind.get() == "3d":
+            steps = steps.split("\n\n")[0]  # 3D 설정 칸이 있어서 자리가 모자라요. 순서만 보여줘요
         self.rec_steps.configure(text=steps)
         self._map_redraw()
 
@@ -1828,6 +2020,22 @@ class App:
                                        parent=self.root)
                 return
             cmd += ["--blind", a, b]
+        if self.live_kind.get() == "3d":
+            cmd.append("--3d")
+            ceil, hgt = self.live_ceiling.get().strip(), self.live_height.get().strip()
+            try:
+                if ceil and float(ceil) <= 0 or hgt and float(hgt) <= 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning("입력 확인", "천장 높이와 라이다 높이에는 0보다 큰 숫자(m)를 넣어 주세요 (예: 3.0).",
+                                       parent=self.root)
+                return
+            if ceil:
+                cmd += ["--ceiling", ceil]
+            elif hgt:
+                cmd += ["--height", hgt]
+            if self.live_down180.get():
+                cmd += ["--down", "180"]
         self.save_settings()
         self.log("")
         self.log(show_cmd([c for c in cmd if c not in ("--no-browser", "--stdin-stop")]), "cmd")
@@ -2545,6 +2753,12 @@ class App:
         self.live_loop.set(tl.get("loop", True))
         for v, val in zip(self.live_blind, tl.get("blind") or ["", ""]):
             v.set(val)
+        if tl.get("kind") in ("2d", "3d"):
+            self.live_kind.set(tl["kind"])
+            self._kind_prev = tl["kind"]
+        self.live_ceiling.set(tl.get("ceiling", ""))
+        self.live_height.set(tl.get("height", "1.5"))
+        self.live_down180.set(bool(tl.get("down180", False)))
         self._live_mode_changed()
         t2 = s.get("2d") or {}
         if self.form2d_main is not None:
@@ -2578,7 +2792,9 @@ class App:
         s["live"] = {"mode": self.live_mode.get(), "name": self.live_name.get(), "file": self.live_file.get(),
                      "speed": self.live_speed.get(), "loop": self.live_loop.get(),
                      "pi_host": self.pi_host.get(), "pi_user": self.pi_user.get(),
-                     "blind": [v.get() for v in self.live_blind]}
+                     "blind": [v.get() for v in self.live_blind], "kind": self.live_kind.get(),
+                     "ceiling": self.live_ceiling.get(), "height": self.live_height.get(),
+                     "down180": self.live_down180.get()}
         if self.form2d_main is not None:
             s["2d"] = {"file": self.file2d.get(), "main": self.form2d_main.values(),
                        "adv": self.form2d_adv.values(), "adv_open": self.adv2d.open.get()}
