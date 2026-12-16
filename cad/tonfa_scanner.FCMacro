@@ -1,0 +1,383 @@
+# -*- coding: utf-8 -*-
+"""
+톤파형 라이다 스캐너 (E안) — FreeCAD 매크로
+
+하는 일
+  1) 3D 프린터로 뽑을 부품 4개를 만든다
+       - 옆 손잡이 (막대를 감싸는 통 + 손잡이 + 사다리꼴 볼 소켓, 한 덩어리)
+       - 가슴 판 (판 + 기둥 + 볼, 한 덩어리)
+       - 경첩 받침 (막대 꼭대기에 끼우는 통 + 기둥 2개 + 15° 구멍 원판)
+       - 틸트 판 (라이다와 IMU를 올리는 판 + 옆날개)
+  2) 사서 쓰는 부품(파이프, 라이다, IMU, 폼 그립)을 참고용으로 같이 놓아 조립 모습을 보여 준다
+  3) EXPORT_STL = True 로 바꾸면 인쇄 부품을 STL 파일로 저장한다
+
+쓰는 법
+  FreeCAD 메뉴 [매크로] → [매크로...] → 이 파일 선택 → [실행]
+  또는 터미널: freecadcmd tonfa_scanner.FCMacro
+  치수를 바꾸려면 아래 "1. 치수" 부분의 숫자만 고치고 다시 실행한다.
+
+좌표 약속
+  Z = 위, 막대가 Z축을 따라 선다. 원점 = 옆 손잡이 높이의 막대 중심.
+  -Y = 몸 쪽 (옆 손잡이가 뻗는 쪽), +Y = 라이다 앞쪽.
+  경첩 축 = X축 방향. TILT 만큼 라이다 앞쪽이 아래로 숙여진다.
+
+※ "실측 필요"라고 적힌 값은 가진 부품을 자로 재서 고친 뒤 인쇄할 것.
+"""
+
+import math
+import os
+
+import FreeCAD as App
+import Part
+
+V = App.Vector
+
+# =====================================================================
+# 1. 치수 (mm) — 여기만 고치면 됨
+# =====================================================================
+
+# 막대 (알루미늄 파이프)
+PIPE_D = 25.0          # 파이프 바깥지름 (실측 필요)
+PIPE_WALL = 1.5        # 파이프 두께
+LEN_UP = 720.0         # 옆 손잡이 중심 → 파이프 위 끝
+LEN_DOWN = 405.0       # 옆 손잡이 중심 → 파이프 아래 끝
+FIT = 0.3              # 끼우는 곳 틈 (프린터가 구멍을 작게 뽑으면 0.4~0.5로)
+
+# 옆 손잡이
+SLEEVE_WALL = 4.0      # 막대를 감싸는 통 두께
+SLEEVE_H = 60.0        # 막대를 감싸는 통 높이
+GRIP_D = 32.0          # 손잡이 지름
+GRIP_L = 110.0         # 쥐는 길이 (손 폭 + 여유)
+GROOVES = 4            # 손가락 홈 개수
+GROOVE_DEPTH = 1.5     # 손가락 홈 깊이
+SOCKET_L = 30.0        # 사다리꼴 소켓 길이
+SOCKET_D_END = 40.0    # 소켓 끝 지름 (넓어지는 쪽)
+
+# 볼 조인트 + 가슴 판
+BALL_D = 24.0          # 볼 지름
+BALL_SNAP = 0.88       # 소켓 입구 지름 = 볼 지름 × 이 값 (작을수록 빡빡하게 끼워짐)
+PAD_W = 90.0           # 가슴 판 가로
+PAD_H = 70.0           # 가슴 판 세로
+PAD_T = 6.0            # 가슴 판 두께
+STEM_D = 10.0          # 판과 볼을 잇는 기둥 지름
+STEM_L = 12.0          # 기둥 길이
+
+# 볼트 (철물점에서 사는 것)
+M4_HOLE = 4.4          # M4 볼트 구멍
+M4_NUT = 7.3           # M4 너트 맞변 거리 (육각 홈)
+M4_NUT_T = 3.5         # M4 너트 홈 깊이
+M5_HOLE = 5.4          # 경첩 축 M5 볼트 구멍
+M25_HOLE = 2.8         # 라이다·IMU 고정용 M2.5 구멍
+
+# 라이다 (RPLIDAR A1) — 스캔 중심 기준
+LIDAR_W = 70.0         # 본체 폭 (실측 필요)
+LIDAR_FRONT = 35.0     # 스캔 중심 → 본체 앞 끝 (실측 필요)
+LIDAR_BACK = 63.5      # 스캔 중심 → 본체 뒤 끝 (실측 필요)
+LIDAR_BOT = 45.0       # 스캔 중심 → 본체 바닥 (실측 필요)
+LIDAR_TOP = 10.0       # 스캔 중심 → 회전 헤드 꼭대기
+LIDAR_HEAD_D = 70.0    # 회전 헤드 지름
+# 라이다 바닥 나사 구멍 위치 (x, y), 스캔 중심 기준 — 반드시 실측해서 고칠 것
+LIDAR_HOLES = [(-28.0, -50.0), (28.0, -50.0), (-28.0, 20.0), (28.0, 20.0)]
+
+# IMU (BNO085 보드) — 틸트 판 아래에 붙임
+IMU_W = 26.0           # 보드 가로 (실측 필요)
+IMU_L = 26.0           # 보드 세로 (실측 필요)
+IMU_Y = -32.0          # 보드 중심 y (스캔 중심 기준, 뒤쪽)
+IMU_HOLES = [(-10.0, -32.0), (10.0, -32.0)]   # 보드 고정 구멍 (실측 필요)
+
+# 경첩
+AXLE_TO_SCAN = 30.0    # 경첩 축 → 라이다 스캔 중심 (위쪽). config.yaml의 lidar_height_mm
+PLATE_T = 4.0          # 틸트 판 두께
+ARM_T = 5.0            # 틸트 판 옆날개 두께
+UPRIGHT_T = 6.0        # 경첩 기둥 두께
+GAP = 1.0              # 옆날개와 기둥 사이 틈
+INDEX_R = 19.0         # 경첩 축 → 각도 고정 구멍 거리
+DISC_R = 26.0          # 기둥 윗부분 원판 반지름
+INDEX_STEP = 15        # 각도 고정 간격 (°)
+BASE_T = 6.0           # 경첩 받침 판 두께
+BASE_SOCKET_H = 30.0   # 막대 꼭대기에 끼우는 깊이
+
+# 보여 주기
+TILT = 30              # 라이다 숙인 각도 (°, 수평 기준). INDEX_STEP의 배수로
+SHOW_REFERENCE = True  # 사서 쓰는 부품(참고용)도 보여 주기
+COUNTERWEIGHT = False  # 막대 아래 끝 평형추 150g 보여 주기
+EXPORT_STL = False     # True면 인쇄 부품을 STL로 저장
+STL_DIR = ""           # 비워 두면 이 매크로 파일 옆 stl/ 폴더
+
+# =====================================================================
+# 2. 계산 (고칠 필요 없음)
+# =====================================================================
+
+R_BORE = PIPE_D / 2 + FIT                  # 막대 구멍 반지름
+R_SLEEVE = R_BORE + SLEEVE_WALL            # 감싸는 통 바깥 반지름
+HX = LIDAR_W / 2 + 0.5                     # 틸트 판 안쪽 반폭
+ARM_IN, ARM_OUT = HX, HX + ARM_T           # 옆날개 x 범위
+UP_IN = ARM_OUT + GAP                      # 기둥 안쪽 x
+UP_OUT = UP_IN + UPRIGHT_T                 # 기둥 바깥 x
+PLATE_Y0 = -(LIDAR_BACK + 3)
+PLATE_Y1 = LIDAR_FRONT + 3
+ARM_TOP = INDEX_R + 7                      # 경첩 축 위로 옆날개가 올라가는 높이
+
+# 사다리꼴 소켓 끝 위치와 볼 중심
+Y_GRIP_END = -(R_SLEEVE + GRIP_L)
+Y_SOCKET_END = Y_GRIP_END - SOCKET_L
+_ball_r = BALL_D / 2
+BALL_DEPTH = _ball_r * math.sqrt(1 - BALL_SNAP ** 2)   # 볼 중심이 소켓 끝면 안쪽으로 들어간 거리
+Y_BALL = Y_SOCKET_END + BALL_DEPTH
+
+
+def moving_points():
+    """틸트 판·라이다·IMU 중 경첩 축에서 먼 점들 (y, z), 축 기준"""
+    pb = AXLE_TO_SCAN - LIDAR_BOT - PLATE_T          # 틸트 판 아래면
+    imu_b = pb - 4.0                                  # IMU 보드 아래 (판에서 4mm)
+    head = AXLE_TO_SCAN + LIDAR_TOP
+    return [(PLATE_Y0, pb), (PLATE_Y1, pb),
+            (IMU_Y - IMU_L / 2, imu_b), (IMU_Y + IMU_L / 2, imu_b),
+            (-LIDAR_HEAD_D / 2, head), (LIDAR_HEAD_D / 2, head),
+            (-LIDAR_BACK, AXLE_TO_SCAN - 15), (LIDAR_FRONT, AXLE_TO_SCAN - 15)]
+
+
+def axle_height():
+    """0°~90° 숙이는 동안 아무것도 경첩 받침 판에 닿지 않는 축 높이 (받침 판 윗면 기준)"""
+    low = 0.0
+    for a in range(0, 91):
+        t = math.radians(a)
+        for y, z in moving_points():
+            zz = -y * math.sin(t) + z * math.cos(t)     # 앞쪽이 아래로 숙여질 때
+            low = min(low, zz)
+    return math.ceil(-low) + 5.0
+
+
+AXLE_H = axle_height()
+Z_BASE_TOP = LEN_UP + BASE_T
+Z_AXLE = Z_BASE_TOP + AXLE_H
+
+# =====================================================================
+# 3. 도우미
+# =====================================================================
+
+
+def cyl(r, h, p, d):
+    return Part.makeCylinder(r, h, p, d)
+
+
+def box(x0, x1, y0, y1, z0, z1):
+    return Part.makeBox(x1 - x0, y1 - y0, z1 - z0, V(x0, y0, z0))
+
+
+def hex_prism(af, depth, center, axis):
+    """맞변 거리 af인 육각 기둥 (너트 홈). axis 방향으로 depth만큼"""
+    r = af / math.sqrt(3)            # 꼭짓점까지 거리
+    ax = V(axis).normalize()
+    # 축에 수직인 두 방향
+    u = V(0, 0, 1) if abs(ax.z) < 0.9 else V(1, 0, 0)
+    u = (u - ax * u.dot(ax)).normalize()
+    w = ax.cross(u)
+    pts = [center + u * (r * math.cos(math.radians(60 * k))) + w * (r * math.sin(math.radians(60 * k)))
+           for k in range(6)]
+    face = Part.Face(Part.makePolygon(pts + [pts[0]]))
+    return face.extrude(ax * depth)
+
+
+def bolt_through_x(shape, z, half_len, nut_x):
+    """X 방향 M4 관통 구멍 + 바깥쪽 너트 홈"""
+    shape = shape.cut(cyl(M4_HOLE / 2, 2 * half_len, V(-half_len, 0, z), V(1, 0, 0)))
+    shape = shape.cut(hex_prism(M4_NUT, M4_NUT_T + 1, V(nut_x - M4_NUT_T, 0, z), V(1, 0, 0)))
+    return shape
+
+
+# =====================================================================
+# 4. 인쇄 부품
+# =====================================================================
+
+
+def make_handle():
+    """옆 손잡이: 막대를 감싸는 통 + 손잡이 + 사다리꼴 볼 소켓 (한 덩어리)"""
+    sleeve = cyl(R_SLEEVE, SLEEVE_H, V(0, 0, -SLEEVE_H / 2), V(0, 0, 1))
+    start = R_BORE + 1
+    grip = cyl(GRIP_D / 2, -Y_GRIP_END - start, V(0, -start, 0), V(0, -1, 0))
+    socket = Part.makeCone(GRIP_D / 2, SOCKET_D_END / 2, SOCKET_L, V(0, Y_GRIP_END, 0), V(0, -1, 0))
+    s = sleeve.fuse([grip, socket])
+    # 손가락 홈
+    for k in range(1, GROOVES + 1):
+        y = -R_SLEEVE - GRIP_L * k / (GROOVES + 1)
+        s = s.cut(Part.makeTorus(GRIP_D / 2 + 2.5 - GROOVE_DEPTH, 2.5, V(0, y, 0), V(0, 1, 0)))
+    # 막대 구멍
+    s = s.cut(cyl(R_BORE, SLEEVE_H + 2, V(0, 0, -SLEEVE_H / 2 - 1), V(0, 0, 1)))
+    # 볼 자리 (입구가 볼보다 조금 좁아서 "딸깍" 끼워짐)
+    s = s.cut(Part.makeSphere(BALL_D / 2 + 0.15, V(0, Y_BALL, 0)))
+    # 소켓이 벌어지며 볼을 물도록 십자 홈
+    depth = 16.0
+    s = s.cut(box(-0.8, 0.8, Y_SOCKET_END - 1, Y_SOCKET_END + depth, -SOCKET_D_END, SOCKET_D_END))
+    s = s.cut(box(-SOCKET_D_END, SOCKET_D_END, Y_SOCKET_END - 1, Y_SOCKET_END + depth, -0.8, 0.8))
+    # 막대까지 뚫는 M4 볼트 (손잡이 위쪽)
+    s = bolt_through_x(s, SLEEVE_H / 2 - 10, R_SLEEVE + 2, R_SLEEVE)
+    return s.removeSplitter()
+
+
+def make_pad():
+    """가슴 판: 판 + 기둥 + 볼 (한 덩어리). 판을 바닥에 눕혀 인쇄"""
+    y_plate_back = Y_BALL - BALL_D / 2 - STEM_L        # 판 앞면(볼 쪽)
+    plate = box(-PAD_W / 2, PAD_W / 2, y_plate_back - PAD_T, y_plate_back, -PAD_H / 2, PAD_H / 2)
+    edges = [e for e in plate.Edges
+             if abs(e.Vertexes[0].Point.y - e.Vertexes[-1].Point.y) > 1e-6]
+    plate = plate.makeFillet(8.0, edges)
+    stem = cyl(STEM_D / 2, Y_BALL - y_plate_back, V(0, y_plate_back, 0), V(0, 1, 0))
+    ball = Part.makeSphere(BALL_D / 2, V(0, Y_BALL, 0))
+    return plate.fuse([stem, ball]).removeSplitter()
+
+
+def make_hinge_base():
+    """경첩 받침: 막대 꼭대기에 끼우는 통 + 받침 판 + 기둥 2개 (한쪽은 15° 구멍 원판)"""
+    z0 = LEN_UP - BASE_SOCKET_H
+    s = cyl(R_SLEEVE, Z_BASE_TOP - z0, V(0, 0, z0), V(0, 0, 1))
+    s = s.fuse(box(-UP_OUT, UP_OUT, -16, 16, LEN_UP, Z_BASE_TOP))
+    for side in (-1, 1):
+        x0 = UP_IN if side > 0 else -UP_OUT
+        post = box(x0, x0 + UPRIGHT_T, -16, 16, Z_BASE_TOP, Z_AXLE)
+        disc = cyl(DISC_R, UPRIGHT_T, V(x0, 0, Z_AXLE), V(1, 0, 0))
+        s = s.fuse([post, disc])
+    s = s.cut(cyl(R_BORE, BASE_SOCKET_H, V(0, 0, z0), V(0, 0, 1)))
+    # 경첩 축 M5
+    s = s.cut(cyl(M5_HOLE / 2, 2 * UP_OUT + 2, V(-UP_OUT - 1, 0, Z_AXLE), V(1, 0, 0)))
+    # 각도 고정 구멍 (+X 기둥만): 0°, 15°, ... 90°
+    for a in range(0, 91, INDEX_STEP):
+        t = math.radians(a)
+        y, z = INDEX_R * math.sin(t), Z_AXLE + INDEX_R * math.cos(t)
+        s = s.cut(cyl(M4_HOLE / 2, UPRIGHT_T + 2, V(UP_IN - 1, y, z), V(1, 0, 0)))
+    # 막대까지 뚫는 M4 볼트
+    s = bolt_through_x(s, LEN_UP - BASE_SOCKET_H / 2, R_SLEEVE + 2, R_SLEEVE)
+    return s.removeSplitter()
+
+
+def make_cradle():
+    """틸트 판: 라이다와 IMU를 올리는 판 + 옆날개 2개 (숙이기 전 모양)"""
+    pb = Z_AXLE + AXLE_TO_SCAN - LIDAR_BOT - PLATE_T
+    s = box(-ARM_OUT, ARM_OUT, PLATE_Y0, PLATE_Y1, pb, pb + PLATE_T)
+    for side in (-1, 1):
+        x0 = ARM_IN if side > 0 else -ARM_OUT
+        arm = box(x0, x0 + ARM_T, -12, 12, pb, Z_AXLE + INDEX_R)
+        top = cyl(12, ARM_T, V(x0, 0, Z_AXLE + INDEX_R), V(1, 0, 0))
+        s = s.fuse([arm, top])
+    s = s.common(box(-ARM_OUT - 1, ARM_OUT + 1, PLATE_Y0 - 1, PLATE_Y1 + 1, pb - 1, Z_AXLE + ARM_TOP))
+    # 경첩 축 M5, 각도 고정 핀 M4 (+X 옆날개)
+    s = s.cut(cyl(M5_HOLE / 2, 2 * ARM_OUT + 2, V(-ARM_OUT - 1, 0, Z_AXLE), V(1, 0, 0)))
+    s = s.cut(cyl(M4_HOLE / 2, ARM_T + 2, V(ARM_IN - 1, 0, Z_AXLE + INDEX_R), V(1, 0, 0)))
+    # 라이다, IMU 고정 구멍
+    for x, y in LIDAR_HOLES + IMU_HOLES:
+        s = s.cut(cyl(M25_HOLE / 2, PLATE_T + 2, V(x, y, pb - 1), V(0, 0, 1)))
+    return s.removeSplitter()
+
+
+def tilted(shape):
+    s = shape.copy()
+    s.rotate(V(0, 0, Z_AXLE), V(1, 0, 0), -TILT)      # 앞쪽(+Y)이 아래로
+    return s
+
+
+# =====================================================================
+# 5. 참고용 부품 (사서 쓰는 것)
+# =====================================================================
+
+
+def make_reference():
+    z_bot = -LEN_DOWN
+    pipe = cyl(PIPE_D / 2, LEN_UP - z_bot, V(0, 0, z_bot), V(0, 0, 1))
+    pipe = pipe.cut(cyl(PIPE_D / 2 - PIPE_WALL, LEN_UP - z_bot, V(0, 0, z_bot), V(0, 0, 1)))
+    foam = cyl(17, 120, V(0, 0, z_bot + 55), V(0, 0, 1)).cut(cyl(PIPE_D / 2, 120, V(0, 0, z_bot + 55), V(0, 0, 1)))
+    cap = cyl(14, 14, V(0, 0, z_bot - 10), V(0, 0, 1))
+    zs = Z_AXLE + AXLE_TO_SCAN
+    body = box(-LIDAR_W / 2, LIDAR_W / 2, -LIDAR_BACK, LIDAR_FRONT, zs - LIDAR_BOT, zs - 15)
+    head = cyl(LIDAR_HEAD_D / 2, 15 + LIDAR_TOP, V(0, 0, zs - 15), V(0, 0, 1))
+    pb = Z_AXLE + AXLE_TO_SCAN - LIDAR_BOT - PLATE_T
+    imu = box(-IMU_W / 2, IMU_W / 2, IMU_Y - IMU_L / 2, IMU_Y + IMU_L / 2, pb - 4, pb - 2.4)
+    y_pad = Y_BALL - BALL_D / 2 - STEM_L - PAD_T
+    foam_pad = box(-PAD_W / 2 - 1, PAD_W / 2 + 1, y_pad - 4, y_pad, -PAD_H / 2 - 1, PAD_H / 2 + 1)
+    axle = cyl(2.5, 2 * UP_OUT + 16, V(-UP_OUT - 8, 0, Z_AXLE), V(1, 0, 0))
+    ref = [("Pipe", "긴 막대: 알루미늄 파이프 (구매)", pipe, (0.62, 0.64, 0.68)),
+           ("BellyGrip", "배 높이 폼 그립 (구매)", foam, (0.2, 0.2, 0.22)),
+           ("RubberCap", "막대 끝 고무 캡 (구매)", cap, (0.1, 0.1, 0.1)),
+           ("Lidar", "RPLIDAR A1 (보유)", tilted(body.fuse(head)), (0.17, 0.18, 0.2)),
+           ("IMU", "BNO085 IMU 보드 (구매)", tilted(imu), (0.48, 0.25, 0.69)),
+           ("PadFoam", "가슴 판 EVA 폼 4mm (구매)", foam_pad, (0.85, 0.85, 0.8)),
+           ("AxleBolt", "경첩 축 M5 볼트 (구매)", axle, (0.75, 0.75, 0.75))]
+    if COUNTERWEIGHT:
+        cw = cyl(17, 45, V(0, 0, z_bot + 5), V(0, 0, 1))
+        ref.append(("Counterweight", "평형추 150g (선택)", cw, (0.5, 0.5, 0.5)))
+    return ref
+
+
+# =====================================================================
+# 6. 실행
+# =====================================================================
+
+
+def main():
+    name = "TonfaScanner"
+    if name in App.listDocuments():
+        App.closeDocument(name)
+    doc = App.newDocument(name)
+
+    printed = [("Handle", "옆 손잡이 (인쇄)", make_handle(), (0.19, 0.2, 0.23)),
+               ("ChestPad", "가슴 판 + 볼 (인쇄)", make_pad(), (0.04, 0.31, 0.54)),
+               ("HingeBase", "경첩 받침 (인쇄)", make_hinge_base(), (0.04, 0.31, 0.54)),
+               ("Cradle", "틸트 판 (인쇄)", tilted(make_cradle()), (0.76, 0.07, 0.12))]
+
+    g_print = doc.addObject("App::DocumentObjectGroup", "Printed")
+    g_print.Label = "인쇄 부품"
+    g_ref = doc.addObject("App::DocumentObjectGroup", "Reference")
+    g_ref.Label = "구매·보유 부품 (참고용)"
+
+    def add(group, key, label, shape, color, transparency=0):
+        obj = doc.addObject("Part::Feature", key)
+        obj.Label = label
+        obj.Shape = shape
+        group.addObject(obj)
+        if App.GuiUp:
+            obj.ViewObject.ShapeColor = color
+            obj.ViewObject.Transparency = transparency
+        return obj
+
+    for key, label, shape, color in printed:
+        add(g_print, key, label, shape, color)
+    if SHOW_REFERENCE:
+        for key, label, shape, color in make_reference():
+            add(g_ref, key, label, shape, color, 30 if key == "Pipe" else 0)
+    doc.recompute()
+
+    # 확인 메시지
+    say = App.Console.PrintMessage
+    warn = App.Console.PrintWarning
+    say("\n=== 톤파형 라이다 스캐너 ===\n")
+    say("경첩 축 높이 (받침 판 위): %.0f mm  ← 0°~90° 숙여도 안 닿는 최소값 + 5mm\n" % AXLE_H)
+    say("바닥 → 라이다 스캔 중심 (옆 손잡이 1.36m 기준): %.2f m\n" % ((1360 + Z_AXLE + AXLE_TO_SCAN) / 1000))
+    say("가슴 판 앞면 → 막대 중심: %.0f mm\n" % (-(Y_BALL - BALL_D / 2 - STEM_L - PAD_T)))
+    for key, label, shape, _ in printed:
+        bb = tilted(make_cradle()).BoundBox if key == "Cradle" else shape.BoundBox
+        say("  %s: %.0f × %.0f × %.0f mm, 부피 %.0f cm³\n" % (label, bb.XLength, bb.YLength, bb.ZLength, shape.Volume / 1000))
+    if ARM_TOP >= AXLE_TO_SCAN - 2 or DISC_R >= AXLE_TO_SCAN - 2:
+        warn("경고: 옆날개나 원판이 스캔 평면 가까이 올라와 빔을 가릴 수 있어요. AXLE_TO_SCAN을 키우세요.\n")
+    if TILT % INDEX_STEP:
+        warn("경고: TILT(%d°)가 %d°의 배수가 아니라 고정 구멍이 맞지 않아요.\n" % (TILT, INDEX_STEP))
+    say("※ LIDAR_HOLES, IMU_HOLES, PIPE_D는 실측해서 고친 뒤 인쇄하세요.\n")
+
+    if EXPORT_STL:
+        out = STL_DIR or os.path.join(os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd(), "stl")
+        os.makedirs(out, exist_ok=True)
+        import MeshPart
+        flat = {"Cradle": make_cradle()}           # 틸트 판은 숙이기 전 모양으로 저장
+        for key, label, shape, _ in printed:
+            path = os.path.join(out, key + ".stl")
+            mesh = MeshPart.meshFromShape(Shape=flat.get(key, shape), LinearDeflection=0.05,
+                                          AngularDeflection=math.radians(8), Relative=False)
+            mesh.write(path)                       # 바이너리 STL (파일이 작음)
+            say("STL 저장: %s (삼각형 %d개)\n" % (path, mesh.CountFacets))
+
+    if App.GuiUp:
+        import FreeCADGui as Gui
+        Gui.activeDocument().activeView().viewIsometric()
+        Gui.SendMsgToActiveView("ViewFit")
+    return doc
+
+
+main()
