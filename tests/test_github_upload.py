@@ -181,6 +181,89 @@ class UploadTest(unittest.TestCase):
         self.assertIn(f"{folder}/walk20.csv", self.fake.files(gu.BRANCH))
         self.assertEqual(self.fake.commits[self.fake.refs[gu.BRANCH]]["parents"][0] in self.fake.commits, True)
 
+    def test_result_snapshot_retry_and_same_names(self):
+        base = os.path.splitext(self.walk)[0] + "_imu"
+        files = gu.result_files("2D", base, compare=True)
+        self.assertEqual(len(files), 4)
+        for path in files:
+            path.write_bytes(b"first")
+        gu.queue_results("2D", files)
+        self.assertEqual(gu.upload_with_queue(None, "bad", self.log.append), (0, 1))
+        files[0].write_bytes(b"second")
+        gu.queue_results("2D", files)
+        self.assertEqual(gu.upload_with_queue(None, "good", self.log.append, results=False), (0, 0))
+        self.assertEqual(len(gu.pending_results()), 2)
+        self.assertEqual(gu.upload_with_queue(None, "good", self.log.append), (2, 0))
+        uploaded = self.fake.files(gu.BRANCH)
+        self.assertEqual(len(uploaded), 9)
+        maps = [self.fake.blobs[sha] for k, sha in uploaded.items() if k.endswith("_map.csv")]
+        self.assertCountEqual(maps, [b"first", b"second"])
+        gu.queue_results("2D", files)
+        head = self.fake.refs[gu.BRANCH]
+        gu.upload_with_queue(None, "good", self.log.append)
+        self.assertEqual(self.fake.refs[gu.BRANCH], head)
+        self.assertEqual(files[0].read_bytes(), b"second")
+
+    def test_parts_and_live(self):
+        base = os.path.splitext(self.walk)[0]
+        files = gu.result_files("3D", base + "_single", True, [2, 3])
+        self.assertEqual(len(files), 11)
+        for p in files:
+            p.write_bytes(b"file")
+        gu.queue_results("3D", files)
+        live = files[0].with_name("live_010203.csv")
+        live.write_bytes(b"live")
+        gu.queue_results("live", [live])
+        gu.upload_with_queue(None, "good", self.log.append)
+        paths = self.fake.files(gu.BRANCH)
+        self.assertEqual(len(paths), 13)
+        self.assertEqual(len({os.path.dirname(k) for k in paths if "/3D/" in k}), 1)
+        self.assertTrue(any(k.endswith("walk20_part03_3d.ply") for k in paths))
+        self.assertTrue(any(k.endswith("live_010203.csv") for k in paths))
+        self.assertEqual(len(gu.result_files("3D", base)), 3)
+        self.assertEqual(len(gu.result_files("2D", base)), 3)
+
+    def test_queued_while_uploading_and_phone_is_open(self):
+        first = os.path.dirname(self.walk)
+        phone = os.path.join(first, "phone", "phone_1.csv")
+        gu.enqueue(self.walk)
+        self.assertEqual(gu.upload_with_queue(None, "good", self.log.append, active_phone=phone), (0, 1))
+        with open(phone, "ab") as f:
+            f.write(b"last sample")
+        other = os.path.join(first, "next.csv")
+        with open(other, "w") as f:
+            f.write("scan,t_s,theta_deg,dist_mm,quality\n")
+        original = gu.upload_recording
+
+        def during(*args):
+            gu.enqueue(other)
+            return original(*args)
+
+        with mock.patch.object(gu, "upload_recording", during):
+            self.assertEqual(gu.upload_with_queue(None, "good", self.log.append), (1, 1))
+        self.assertEqual(gu.pending(), ["data/next.csv"])
+        self.assertTrue(any(data.endswith(b"last sample") for data in self.fake.blobs.values()))
+        self.assertEqual(gu.upload_with_queue(None, "good", self.log.append), (1, 0))
+
+    def test_big_file_and_private_files(self):
+        folder = os.path.dirname(self.walk)
+        token_path = os.path.join(folder, "github_token.txt")
+        with open(token_path, "w") as f:
+            f.write("never-share")
+        with open(self.walk.replace(".csv", ".imu.json"), "w") as f:
+            json.dump({"phone": token_path}, f)
+        self.assertEqual(gu.recording_files(self.walk), ([self.walk], False))
+        with self.assertRaises(gu.UploadError):
+            gu.queue_results("3D", [token_path])
+        self.assertFalse(gu.pending_results())
+        with mock.patch.object(gu, "MAX_BYTES", 500):
+            gu.upload_recording(self.walk, "good", self.log.append)
+        paths = self.fake.files(gu.BRANCH)
+        data = b"".join(self.fake.blobs[paths[k]] for k in sorted(paths) if ".part" in k)
+        with open(self.walk, "rb") as f:
+            self.assertEqual(data, f.read())
+        self.assertNotIn(b"never-share", self.fake.blobs.values())
+
 
 if __name__ == "__main__":
     unittest.main()

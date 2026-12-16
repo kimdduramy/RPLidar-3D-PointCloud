@@ -99,17 +99,30 @@ python rpi/record_2d.py --name walk20 --live
 
 ## 녹화를 깃허브에 자동 기록 (선택)
 
-녹화가 끝나 파일이 노트북으로 들어오면 **저절로 깃허브에 올라가요**. 팀원이 어디서든 녹화를 받아 볼 수 있어요.
+**이 저장소는 공개돼요.** 올린 실내 구조, 이동 경로, 센서 측정 시각을 누구나 내려받을 수 있어요. 공개해도 되는 장소와 녹화인지 확인하세요. 자동 기록을 끄면 이후 전송이 멈춰요. 이미 공개한 자료와 전송 중인 묶음은 남을 수 있어요.
 
-- **처음 한 번:** [처음 설정…] → **6 깃허브 자동 기록**에 토큰을 붙여넣고 **[저장하고 연결 확인]** → `● 연결됨`.
-  - 토큰 만들기 (저장소 주인이): github.com → Settings → Developer settings → Fine-grained tokens → Generate new token → Repository access는 **이 저장소만** → Permissions에서 **Contents = Read and write** → 만든 토큰 복사.
-  - 토큰은 노트북의 `github_token.txt`에만 저장되고 깃허브에는 안 올라가요(.gitignore). 부스가 끝나면 깃허브에서 토큰을 지워도(Revoke) 돼요.
-- **올라가는 곳:** 저장소의 **`recordings` 브랜치** → `recordings/auto/날짜/`. **main은 건드리지 않아요** (코드는 PR로만 합치는 약속). 처음 올릴 때 브랜치가 저절로 생겨요.
-  - 같이 올라가는 것: `walkNN.csv`, 핸드폰 시간 연결 `walkNN.imu.json`, 그 핸드폰 기록 CSV, 그리고 `recordings/auto/목록.csv`에 한 줄(날짜, 이름, 바퀴 수, 길이, 핸드폰 여부).
-  - 녹화 하나 = 커밋 하나. 같은 파일은 다시 안 올리고, 이름은 같은데 내용이 다르면 시각을 붙여 따로 올려요 (덮어쓰지 않음).
-- **인터넷이 안 되면:** `data/github_queue.json`에 기억해 두고 다음 녹화 때, GUI를 켤 때, 또는 [못 올린 녹화 다시 올리기]를 누르면 올려요.
-- 녹화 화면의 "방금 저장" 옆에 `· 깃허브 ✔`가 붙으면 올라간 거예요. 자세한 결과는 맨 아래 실행 기록에 `[깃허브]`로 나와요.
-- 명령어로: `python laptop/github_upload.py --check`, `python laptop/github_upload.py data/walk20.csv`, `python laptop/github_upload.py --pending`.
+### 처음 한 번
+
+1. 노트북 GUI에서 **업데이트** 후 창을 닫고 같은 폴더의 `run_gui.bat`을 다시 열어요. **처음 설정… → 6 깃허브 자동 기록**으로 내려가요.
+2. **녹화 원본과 연결된 폰 기록 자동 올리기**를 켜요. 지도까지 올릴 때는 **2D·3D 결과와 실시간 예비 녹화도 함께 올리기**도 켜요. 두 번째 칸은 처음에 꺼져 있어요.
+3. **토큰**이 이미 저장돼 있으면 그대로 써요. 처음이라면 저장소에 쓸 권한이 있는 본인 계정에서 [토큰 만들기](https://github.com/settings/personal-access-tokens/new)를 열어요. 만료일을 정하고 이 저장소만 선택해 **Contents → Read and write** 권한을 주세요. 저장소가 보이지 않으면 팀 관리자가 권한을 확인해야 해요. 다른 사람의 토큰을 빌리거나 채팅에 보내지 마세요.
+4. GUI의 가려진 입력칸에 붙여넣고 **저장하고 연결 확인**을 눌러요. 연결 확인에 성공하면 이 노트북의 `github_token.txt`에 평문으로 저장돼요. 이 파일을 공유하지 마세요. 공용 PC 사용을 마쳤다면 GitHub에서 토큰을 폐기하고 로컬 파일도 지워요.
+
+### 언제 무엇이 올라가나요?
+
+| GUI 작업 | 깃허브에 저장하는 내용 |
+| --- | --- |
+| 녹화 끝 또는 파이에서 새 녹화 가져오기 | 라이다 CSV, 연결된 경우 시각 연결 JSON과 폰 CSV. 폰이 아직 저장 중이면 센서 저장을 끝낸 뒤 함께 전송해요. |
+| 실시간 지도에서 예비 녹화 닫기 | 노트북에서 받은 `live_*.csv`. 무선 통신 중 일부 바퀴가 빠질 수 있어요. |
+| 2D 지도 계산 성공 | 지도 CSV와 PNG, 이동 경로 CSV, 요청한 경우 보정 비교 HTML |
+| 3D 지도 계산 성공 | HTML 뷰어, PLY, PNG, 한 번 걷기 경로 CSV, 별도 구간의 뷰어·점·경로와 요청한 비교 HTML |
+
+설정을 켠 뒤 GUI에서 저장한 파일을 올려요. 과거 폴더를 일괄 전송하지 않아요. 예전 녹화를 다시 계산하면 새로 만든 결과만 올라가요. 라즈베리파이에만 남아 있는 파일은 노트북으로 가져와야 해요.
+
+- **처음 설정… → 깃허브 기록 보기** 또는 [recordings 브랜치](https://github.com/kimdduramy/RPLidar-3D-PointCloud/tree/recordings/recordings/auto)를 열어요. `recordings/auto/날짜/`에 원본을, 그 아래 `결과/2D`, `결과/3D`, `결과/live`에 결과를 보관해요. 구간 링크를 쓰려면 같은 묶음의 HTML을 한 폴더에 내려받아요.
+- 같은 이름과 내용은 한 번만 올려요. 내용이 바뀌면 별도 폴더로 나눠요. 50 MiB가 넘는 파일은 `.part0001`, `.part0002` 순으로 나눠요. 모든 조각을 내려받고 Windows 명령 프롬프트에서 예를 들어 `copy /b scan.ply.part0001+scan.ply.part0002 scan.ply`로 합쳐요. 파일 이름과 조각 수는 실제 목록에 맞춰요.
+- **실행 기록**에서 `[깃허브]` 메시지를 확인해요. 인터넷이 끊기면 원본 대기 목록은 `data/github_queue.json`, 결과 사본은 `data/.github_results/`에 남아요. 자동 기록을 켜 두면 시작 5초 뒤, 약 1분마다, 다음 저장 때 다시 시도해요. **못 올린 파일 다시 올리기**로도 시도할 수 있어요. 전송 중인 결과를 삭제하지 마세요.
+- 기존 명령어도 사용할 수 있어요. 연결 확인은 `python laptop/github_upload.py --check`, 녹화 한 건은 `python laptop/github_upload.py data/walk20.csv`, 원본과 결과 대기분 전송은 `python laptop/github_upload.py --pending`이에요.
 
 ## 실시간 3D (기울여 들기) — 새로 생김, 실제 장비로는 아직 확인 안 함
 
