@@ -97,6 +97,20 @@ python rpi/record_2d.py --name walk20 --live
   (와이파이가 잠깐 끊긴 동안의 바퀴는 빠져 있을 수 있어요. 빠진 게 있으면 파이의 `walkNN.csv`를 쓰세요.)
 - 파이에서 녹화를 새로 시작하면 화면도 저절로 새 지도로 바뀌어요.
 
+## 녹화를 깃허브에 자동 기록 (선택)
+
+녹화가 끝나 파일이 노트북으로 들어오면 **저절로 깃허브에 올라가요**. 팀원이 어디서든 녹화를 받아 볼 수 있어요.
+
+- **처음 한 번:** [처음 설정…] → **6 깃허브 자동 기록**에 토큰을 붙여넣고 **[저장하고 연결 확인]** → `● 연결됨`.
+  - 토큰 만들기 (저장소 주인이): github.com → Settings → Developer settings → Fine-grained tokens → Generate new token → Repository access는 **이 저장소만** → Permissions에서 **Contents = Read and write** → 만든 토큰 복사.
+  - 토큰은 노트북의 `github_token.txt`에만 저장되고 깃허브에는 안 올라가요(.gitignore). 부스가 끝나면 깃허브에서 토큰을 지워도(Revoke) 돼요.
+- **올라가는 곳:** 저장소의 **`recordings` 브랜치** → `recordings/auto/날짜/`. **main은 건드리지 않아요** (코드는 PR로만 합치는 약속). 처음 올릴 때 브랜치가 저절로 생겨요.
+  - 같이 올라가는 것: `walkNN.csv`, 핸드폰 시간 연결 `walkNN.imu.json`, 그 핸드폰 기록 CSV, 그리고 `recordings/auto/목록.csv`에 한 줄(날짜, 이름, 바퀴 수, 길이, 핸드폰 여부).
+  - 녹화 하나 = 커밋 하나. 같은 파일은 다시 안 올리고, 이름은 같은데 내용이 다르면 시각을 붙여 따로 올려요 (덮어쓰지 않음).
+- **인터넷이 안 되면:** `data/github_queue.json`에 기억해 두고 다음 녹화 때, GUI를 켤 때, 또는 [못 올린 녹화 다시 올리기]를 누르면 올려요.
+- 녹화 화면의 "방금 저장" 옆에 `· 깃허브 ✔`가 붙으면 올라간 거예요. 자세한 결과는 맨 아래 실행 기록에 `[깃허브]`로 나와요.
+- 명령어로: `python laptop/github_upload.py --check`, `python laptop/github_upload.py data/walk20.csv`, `python laptop/github_upload.py --pending`.
+
 ## 실시간 3D (기울여 들기) — 새로 생김, 실제 장비로는 아직 확인 안 함
 
 라이다를 **앞으로 숙여 들고** 걸으면 바닥·벽·천장 단면이 바퀴마다 쌓여서 3D가 그 자리에서 보여요. 핸드폰 센서는 쓰지 않아요.
