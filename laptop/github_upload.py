@@ -9,14 +9,22 @@
   (코드는 PR로만 합치는 약속). 필요하면 나중에 PR로 main에 합쳐요.
 - 같이 올리는 것: walkNN.csv, walkNN.imu.json(폰 시간 연결), 그 폰 기록 CSV.
   그리고 `recordings/auto/목록.csv`에 한 줄 (날짜, 이름, 바퀴 수, 길이, 폰 여부).
-- 한 녹화 = 커밋 하나. 같은 이름이 이미 있고 내용도 같으면 건너뛰고, 내용이 다르면 시각을 붙여 따로 올려요.
+- 한 녹화 = 커밋 하나. 이름과 내용이 같으면 건너뛰고, 내용이 다르면 이름에 내용 식별값을 붙인 폴더에 따로 올려요.
 - 토큰은 저장소 맨 위 `github_token.txt`에 저장 (깃허브에는 안 올라감, .gitignore).
   GUI [처음 설정…] → "깃허브 자동 기록"에서 넣어요.
+- 결과는 GUI에서 따로 켠다. 이번 계산에서 만든 파일만 묶어 data/.github_results에 보관한다.
 - 인터넷이 안 되면 `data/github_queue.json`에 적어 두고, 다음 녹화 때나 GUI를 켤 때 다시 올려요.
 """
 import argparse
 import base64
+import csv
 import hashlib
+import io
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import threading
 import json
 import os
 import sys
@@ -120,26 +128,25 @@ def blob_sha(data):
 # ---------------------------------------------------------------- 무엇을 올릴지
 def recording_files(walk_path):
     """녹화 하나에 딸린 파일들: [(노트북 경로, 저장소 안 이름)]"""
-    files = [walk_path]
-    stem = os.path.splitext(walk_path)[0]
-    pair = stem + ".imu.json"
-    phone = None
-    if os.path.isfile(pair):
-        files.append(pair)
+    walk_path = Path(walk_path)
+    files = [str(walk_path)]
+    pair = walk_path.with_suffix(".imu.json")
+    if pair.is_file() and not pair.is_symlink():
         try:
-            with open(pair, encoding="utf-8") as f:
+            with pair.open(encoding="utf-8") as f:
                 info = json.load(f)
-            name = info.get("phone") or info.get("phone_file") or info.get("file")
-            if name:
-                for cand in (name, os.path.join(ROOT, name), os.path.join(ROOT, "data", "phone", os.path.basename(name))):
-                    if os.path.isfile(cand):
-                        phone = cand
-                        break
         except (OSError, ValueError):
-            pass
-    if phone:
-        files.append(phone)
-    return files, phone is not None
+            return files, False
+        if not isinstance(info, dict) or set(info) - {"phone", "phone_file", "file", "lidar_unix_s", "matched"}:
+            return files, False
+        name = info.get("phone") or info.get("phone_file") or info.get("file")
+        # 연결 파일에 적힌 경로를 그대로 따라가면 다른 문서까지 공개될 수 있다.
+        if isinstance(name, str) and re.fullmatch(r"phone_[0-9_]+[.]csv", name):
+            files.append(str(pair))
+            phone = Path(ROOT) / "data" / "phone" / name
+            if phone.is_file() and phone.resolve() == Path(ROOT).resolve() / "data" / "phone" / name:
+                files.append(str(phone))
+    return files, len(files) == 3
 
 
 def summary(walk_path):
@@ -174,91 +181,200 @@ def upload_recording(walk_path, token=None, emit=print):
     if not os.path.isfile(walk_path):
         raise UploadError(f"파일이 없어요: {walk_path}")
     files, has_phone = recording_files(walk_path)
-    blobs = []
-    for p in files:
-        with open(p, "rb") as f:
-            data = f.read()
-        if len(data) > MAX_BYTES:
-            raise UploadError(f"{os.path.basename(p)}이(가) 너무 커요 ({len(data) // 2**20} MB). 50 MB까지만 올려요.")
-        blobs.append((p, data))
-    mtime = time.localtime(os.path.getmtime(walk_path))
-    day = time.strftime("%Y-%m-%d", mtime)
-    folder = f"{FOLDER}/{day}"
+    day = time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(walk_path)))
     n_scans, seconds = summary(walk_path)
     name = os.path.basename(walk_path)
+    return _publish(token, files, day, name, n_scans, round(seconds), has_phone, emit)
 
-    for attempt in range(4):  # 다른 노트북이 동시에 올리면 다시 시도
+
+def _blob(token, data):
+    return _call(token, "POST", f"/repos/{REPO}/git/blobs",
+                 {"content": base64.b64encode(data).decode(), "encoding": "base64"})["sha"]
+
+
+def _remote(token, path):
+    return _call(token, "GET", f"/repos/{REPO}/contents/{_q(path)}?ref={BRANCH}", ok404=True)
+
+
+def _pieces(files):
+    """큰 파일도 메모리에 통째로 올리지 않는다. 조각 번호 순서로 이어 붙이면 원본이다."""
+    pieces = {}
+    for file in files:
+        path = Path(file)
+        if path.is_symlink() or not path.is_file():
+            raise UploadError(f"{path.name} 원본을 확인하세요.")
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            for i, start in enumerate(range(0, max(size, 1), MAX_BYTES), 1):
+                name = path.name if size <= MAX_BYTES else f"{path.name}.part{i:04d}"
+                pieces[name] = (path, start, blob_sha(f.read(MAX_BYTES)))
+    return pieces
+
+
+def _publish(token, files, day, name, scans, seconds, phone, emit, kind=None):
+    # 원본 이름을 유지해야 HTML의 구간 링크와 센서 연결이 계속 동작한다.
+    root = f"{FOLDER}/{day}"
+    pieces = _pieces(files)
+    hashes = {k: v[2] for k, v in pieces.items()}
+    digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()[:16]
+    version = f"{Path(name).stem}_{digest}"
+    folder = f"{root}/결과/{kind}/{version}" if kind else root
+    if len(pieces) > len(files):
+        emit("  큰 파일은 .part0001부터 번호를 붙여 50 MiB씩 나눠 올려요.")
+        if not kind:
+            folder = f"{root}/{version}"
+    sent = {}
+    for attempt in range(4):
         head = _branch_head(token)
         commit = _call(token, "GET", f"/repos/{REPO}/git/commits/{head}")
-        entries, uploaded = [], []
-        suffix = ""
-        main_target = f"{folder}/{name}"
-        old = _call(token, "GET", f"/repos/{REPO}/contents/{_q(main_target)}?ref={BRANCH}", ok404=True)
-        if old is not None:
-            if old.get("sha") == blob_sha(blobs[0][1]):
-                emit(f"  깃허브: {name}은(는) 이미 올라가 있어요")
-                return None
-            suffix = time.strftime("_%H%M%S")  # 같은 이름, 다른 내용 → 따로 보관 (덮어쓰지 않음)
-        for p, data in blobs:
-            stem, ext = _split(os.path.basename(p))
-            target = f"{folder}/{stem}{suffix}{ext}"
-            b = _call(token, "POST", f"/repos/{REPO}/git/blobs",
-                      {"content": base64.b64encode(data).decode(), "encoding": "base64"})
-            entries.append({"path": target, "mode": "100644", "type": "blob", "sha": b["sha"]})
-            uploaded.append(target)
-        idx = _call(token, "GET", f"/repos/{REPO}/contents/{_q(INDEX)}?ref={BRANCH}", ok404=True)
-        text = base64.b64decode(idx["content"]).decode("utf-8") if idx and idx.get("content") else INDEX_HEAD
-        if not text.endswith("\n"):
-            text += "\n"
-        text += (f"{time.strftime('%Y-%m-%d %H:%M')},{day},{name},{n_scans},{seconds:.0f},"
-                 f"{'있음' if has_phone else '없음'},{' '.join(os.path.basename(u) for u in uploaded)}\n")
-        b = _call(token, "POST", f"/repos/{REPO}/git/blobs",
-                  {"content": base64.b64encode(text.encode("utf-8")).decode(), "encoding": "base64"})
-        entries.append({"path": INDEX, "mode": "100644", "type": "blob", "sha": b["sha"]})
+        # 같은 CSV가 있어도 뒤늦게 생긴 연결 파일·결과 파일은 확인한다.
+        existing = {k: _remote(token, f"{folder}/{k}") for k in pieces}
+        if folder == root and any(old and old.get("sha") != hashes[k] for k, old in existing.items()):
+            folder = f"{root}/{version}"
+            existing = {k: _remote(token, f"{folder}/{k}") for k in pieces}
+        entries = []
+        uploaded = []
+        for key, (path, offset, sha) in pieces.items():
+            dest = f"{folder}/{key}"
+            uploaded.append(dest[len(root) + 1:])
+            if existing[key]:
+                if existing[key].get("sha") != sha:
+                    raise UploadError(f"기존 파일과 이름이 겹쳐요. {key}")
+                continue
+            if key not in sent:
+                with path.open("rb") as f:
+                    f.seek(offset)
+                    data = f.read(MAX_BYTES)
+                if blob_sha(data) != sha:
+                    raise UploadError(f"{key}을 저장하는 중이에요. 잠시 후 다시 올려요.")
+                sent[key] = _blob(token, data)
+            entries.append({"path": dest, "mode": "100644", "type": "blob", "sha": sent[key]})
+        if not entries:
+            emit(f"  깃허브: {name} · {kind or '녹화'} 이미 올라가 있어요")
+            return None
+        idx = _remote(token, INDEX)
+        if idx and not idx.get("content"):
+            idx = _call(token, "GET", f"/repos/{REPO}/git/blobs/{idx['sha']}")
+        text = base64.b64decode(idx["content"]).decode("utf-8") if idx else INDEX_HEAD
+        row = io.StringIO()
+        csv.writer(row, lineterminator="\n").writerow([
+            time.strftime("%Y-%m-%d %H:%M"), day, name, scans, seconds,
+            "있음" if phone else ("해당 없음" if kind else "없음"), " ".join(uploaded)])
+        text = text.rstrip("\n") + "\n" + row.getvalue()
+        entries.append({"path": INDEX, "mode": "100644", "type": "blob", "sha": _blob(token, text.encode())})
         tree = _call(token, "POST", f"/repos/{REPO}/git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
-        msg = (f"녹화 자동 기록: {name} ({day}, {seconds:.0f}초, {n_scans}바퀴"
-               f"{', 핸드폰 기록 포함' if has_phone else ''})")
+        msg = f"{kind or '녹화'} 자동 기록 · {name} ({day}, {len(files)}개 파일)"
         new = _call(token, "POST", f"/repos/{REPO}/git/commits", {"message": msg, "tree": tree["sha"], "parents": [head]})
         try:
             _call(token, "PATCH", f"/repos/{REPO}/git/refs/heads/{BRANCH}", {"sha": new["sha"], "force": False})
         except UploadError as e:
-            if "422" in str(e) and attempt < 3:  # 그 사이 다른 기록이 올라감 → 처음부터 다시
+            if attempt < 3 and ("422" in str(e) or "409" in str(e)):
                 continue
             raise
-        emit(f"  깃허브: {', '.join(os.path.basename(u) for u in uploaded)} → {BRANCH} 브랜치 {folder}/")
+        emit(f"  깃허브: {name} · {kind or '녹화'} {len(files)}개 → {BRANCH} 브랜치 {folder}/")
         return folder
-    raise UploadError("다른 기록과 동시에 올라가서 실패했어요. 잠시 뒤 다시 올려 주세요.")
 
 
 def _q(path):
     return urllib.request.quote(path)
 
 
-def _split(base):
-    for ext in (".imu.json",):
-        if base.endswith(ext):
-            return base[:-len(ext)], ext
-    return os.path.splitext(base)
+# 결과는 다시 계산하면 같은 이름에 새 내용이 저장된다. 만든 순간의 사본을 묶음별로 보관한다.
+def result_files(kind, base, compare=False, parts=()):
+    """이번 계산에서 쓴 이름만 고른다. 예전 비교 화면이나 다른 녹화의 구간은 포함하지 않는다."""
+    base = str(base)
+    if kind == "2D":
+        return [Path(base + ext) for ext in
+                ["_map.csv", "_traj.csv", "_map.png"] + (["_compare.html"] if compare else [])]
+    if kind != "3D":
+        raise ValueError("지도 종류를 확인하세요.")
+    paths = [Path(base + "_3d" + ext) for ext in [".html", ".ply", ".png"]]
+    if compare:
+        paths.append(Path(base + "_3d_compare.html"))
+    if base.endswith("_single"):
+        paths.append(Path(base + "_traj.csv"))
+        for index in sorted(set(parts)):
+            prefix = f"{base[:-7]}_part{int(index):02d}"
+            paths.extend(Path(prefix + ext) for ext in ("_3d.html", "_3d.ply", "_traj.csv"))
+    return paths
+
+
+def _spool():
+    return Path(QUEUE_PATH).parent / ".github_results"
+
+
+def pending_results():
+    if _spool().is_symlink():
+        return []
+    return sorted(p for p in _spool().glob("*") if p.is_dir() and not p.is_symlink()
+                  and re.fullmatch(r"(2D|3D|live)_[0-9-]{10}_[a-zA-Z0-9_-]+", p.name))
+
+
+def _allowed(kind, name):
+    if kind == "live":
+        return bool(re.fullmatch(r"live_[0-9_]+[.]csv", name))
+    return name.endswith(("_map.csv", "_traj.csv", "_map.png", "_3d.png",
+                          "_3d.ply", "_3d.html", "_compare.html"))
+
+
+def queue_results(kind, files):
+    if not files or kind not in ("2D", "3D", "live"):
+        raise UploadError("결과 파일 목록을 확인하세요.")
+    root = _spool()
+    root.mkdir(exist_ok=True, parents=True)
+    if root.is_symlink():
+        raise UploadError("대기 폴더 위치를 확인하세요.")
+    tmp = Path(tempfile.mkdtemp(prefix=".saving_", dir=root))
+    try:
+        for path in map(Path, files):
+            if not _allowed(kind, path.name) or path.is_symlink() or not path.is_file():
+                raise UploadError(f"결과 파일 확인 필요 · {path.name}")
+            shutil.copyfile(path, tmp / path.name)
+        day = time.strftime("%Y-%m-%d")
+        tmp.rename(root / f"{kind}_{day}_{tmp.name[8:]}")
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
+def _send_result(job, token, emit):
+    kind, day, _ = job.name.split("_", 2)
+    files = sorted(job.iterdir(), key=lambda p: ("_part" in p.name, p.name))
+    if not files or any(not _allowed(kind, f.name) for f in files):
+        raise UploadError("대기 중인 결과 파일을 확인하세요.")
+    if not token:
+        raise UploadError("깃허브 토큰이 없어요.")
+    _publish(token, files, day, files[0].name, "", "", False, emit, kind)
+    # GitHub에 반영된 뒤에만 대기 사본을 치운다. 원래 결과는 그대로 둔다.
+    sent = job.with_name(".sent_" + job.name)
+    job.rename(sent)
+    shutil.rmtree(sent, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- 못 올린 것 기억
+_queue_lock = threading.RLock()
+
+
 def _read_queue():
     try:
         with open(QUEUE_PATH, encoding="utf-8") as f:
             q = json.load(f)
         return [p for p in q if isinstance(p, str)]
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return []
 
 
 def _write_queue(q):
-    os.makedirs(os.path.dirname(QUEUE_PATH), exist_ok=True)
-    with open(QUEUE_PATH, "w", encoding="utf-8") as f:
-        json.dump(q, f, ensure_ascii=False, indent=1)
+    path = Path(QUEUE_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(q, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def pending():
-    return [p for p in _read_queue() if os.path.isfile(_abs(p))]
+    with _queue_lock:
+        return [p for p in _read_queue() if os.path.isfile(_abs(p))]
 
 
 def _abs(p):
@@ -272,26 +388,49 @@ def _rel(p):
         return os.path.abspath(p)
 
 
-def upload_with_queue(walk_path, token=None, emit=print):
-    """올리고, 실패하면 대기 목록에 넣는다. 그 전에 밀린 것도 같이 올린다. 반환: (성공 수, 실패 수)"""
-    q = pending()
-    if walk_path and _rel(walk_path) not in q:
-        q.append(_rel(walk_path))
-    done, left = 0, []
-    for i, p in enumerate(q):
+def enqueue(walk_path):
+    with _queue_lock:
+        q = _read_queue()
+        if _rel(walk_path) not in q:
+            _write_queue(q + [_rel(walk_path)])
+
+
+def upload_with_queue(walk_path, token=None, emit=print, *, results=True, active_phone=None,
+                      enabled=lambda: True, gui=False):
+    """업로드 중에 추가된 항목도 남기도록 성공한 건만 하나씩 지운다."""
+    if walk_path:
+        enqueue(walk_path)
+    token = token or load_token()
+    jobs = pending_results() if results else []
+    done = 0
+    for p in pending() + jobs:
+        if not enabled():
+            break
         try:
-            upload_recording(_abs(p), token, emit)
+            if not token:
+                raise UploadError("깃허브 토큰이 없어요.")
+            if isinstance(p, Path):
+                _send_result(p, token, emit)
+            else:
+                path = Path(_abs(p))
+                if gui and (path.resolve().parent != Path(ROOT).resolve() / "data"
+                            or path.suffix.lower() != ".csv" or path.is_symlink()):
+                    raise UploadError("자동 업로드는 data 안의 라이다 CSV만 가능해요.")
+                if active_phone and Path(active_phone) in map(Path, recording_files(path)[0]):
+                    emit(f"  {path.name} · 폰 센서 저장이 끝나면 함께 올려요.")
+                    continue
+                upload_recording(path, token, emit)
+                with _queue_lock:
+                    _write_queue([v for v in _read_queue() if v != p])
             done += 1
-        except UploadError as e:
+        except (UploadError, OSError, ValueError) as e:
             emit(f"  깃허브에 못 올림 ({os.path.basename(p)}): {e}")
-            left.append(p)
-            if "인터넷" in str(e) or "토큰" in str(e) or "권한" in str(e):
-                left += [x for x in q[i + 1:]]  # 같은 이유로 나머지도 실패하니 기다림
+            if any(word in str(e) for word in ("인터넷", "토큰", "권한")):
                 break
-    _write_queue(left)
+    left = len(pending()) + (len(pending_results()) if results else 0)
     if left:
-        emit(f"  못 올린 녹화 {len(left)}개는 기억해 둬요 — 인터넷이 되면 다음 녹화 때나 [다시 올리기]로 올라가요")
-    return done, len(left)
+        emit(f"  대기 중 {left}건 · 다음 자동 기록 또는 [다시 올리기]에서 재시도해요.")
+    return done, left
 
 
 def main(argv=None):

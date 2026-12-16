@@ -308,8 +308,17 @@ class Live:
         if self.a.replay or self.a.no_save:
             return
         os.makedirs(self.a.save_dir, exist_ok=True)
-        self.save_path = os.path.join(self.a.save_dir, time.strftime("live_%H%M%S.csv"))
-        self.save_f = open(self.save_path, "w", encoding="utf-8", buffering=1 << 16)
+        stem = time.strftime("live_%H%M%S")
+        # 같은 시각의 예비 녹화를 다시 저장해도 이전 파일이 사라지지 않게 한다.
+        n = 0
+        while True:
+            suffix = f"_{n}" if n else ""
+            self.save_path = os.path.join(self.a.save_dir, stem + suffix + ".csv")
+            try:
+                self.save_f = open(self.save_path, "x", encoding="utf-8", buffering=1 << 16)
+                break
+            except FileExistsError:
+                n += 1
         self.save_f.write("scan,t_s,theta_deg,dist_mm,quality\n")
         print(f"  새 녹화 받는 중 → 예비 저장 {self.save_path}")
 
