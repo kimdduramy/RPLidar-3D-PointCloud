@@ -245,6 +245,39 @@ def segment_nav(names, parts, index):
     return "<nav>부분 결과 · 구간마다 출발점이 달라요. " + " · ".join(links) + "</nav>"
 
 
+def retry_upper_walls(scans, args, parts):
+    """나뉜 지도를 이어 붙이지 않고, 높은 벽을 포함해 원본부터 다시 추적한다."""
+    if len(parts) < 2 or args.motion is None or args.ceiling is not None:
+        return parts, args, ""
+    result = floor3d.estimate_ceiling(scans, args, args.motion)
+    if result is None:
+        return parts, args, ""
+    retry = copy.copy(args)
+    retry.ceiling, hits = result
+    retry.wall_history = 5
+    print(f"  천장 추정 {retry.ceiling:.2f} m · {hits}바퀴에서 확인 · 높은 벽까지 포함해 경로를 다시 찾아요.")
+    try:
+        new = single3d.track_sections(scans, retry, args.motion, None)
+    except ValueError:
+        return parts, args, ""
+    if len(new) != 1 or len(new[0][1]) != len(scans):
+        return parts, args, ""
+    scores = new[0][1][:, 5]
+    old = np.concatenate([rows[:, 5] for _, rows in parts])
+    if np.count_nonzero(scores) < np.count_nonzero(old) or scores.mean() < max(0.55, old.mean() - 0.05):
+        return parts, args, ""
+    # 원래 끊겼던 경계의 앞뒤에서도 실제로 벽이 이어져야 한다.
+    for (_, before), (_, after) in zip(parts, parts[1:]):
+        start, end = int(before[-1, 0]), int(after[0, 0])
+        window = scores[max(0, start - 2):end + 3]
+        if window.min() < 0.35 or window.mean() < 0.55:
+            return parts, args, ""
+    note = (f"천장 추정 {retry.ceiling:.2f} m를 기준으로 높은 벽까지 써서 한 경로를 찾았어요. "
+            "벽이 겹쳐 보이는 곳은 위치 오차가 남아 있을 수 있어요. ")
+    print("  " + note)
+    return new, retry, note
+
+
 def main(argv=None):
     a = build_parser().parse_args(argv)
 
@@ -339,6 +372,8 @@ def main(argv=None):
                 # 기록한 기울기를 시각마다 보간해 빔마다 적용한다 (자이로·가속도 없이).
                 fixed = lambda bt: np.radians(np.interp(bt, pt, pv))  # noqa: E731
             parts = single3d.track_sections(scans, a, a.motion, fixed)
+            parts, a, retry_note = retry_upper_walls(scans, a, parts)
+            height_note += retry_note
         except ValueError as exc:
             sys.exit(f"한 번 걷기 경로 추정 중단 · {exc}")
         # 안 맞는 두 지도를 한 좌표계에 포개지 않는다. 추적에 성공한 바퀴가 가장 많은 구간을 먼저 연다.

@@ -85,7 +85,8 @@ class Track3D:
         self.down = np.radians(args.down)
         # 기울기가 변하면 벽에 닿는 높이도 바뀐다. 같은 높이로 본 오래된 단면에 매달리지 않는다.
         self.shaking = getattr(motion, "shaking", False)
-        self.keys = deque(maxlen=7 if self.shaking else 12)
+        # 윗벽을 더 쓰는 재시도에서는 회전 직전의 오래된 단면이 덜 남게 한다.
+        self.keys = deque(maxlen=getattr(args, "wall_history", 7 if self.shaking else 12))
         # 보정 전후에 같은 바닥 제외 범위를 적용한다. 고정 각도 쪽에는 폰의 경로 정보를 주지 않는다.
         vibrating = self.shaking or getattr(getattr(args, "motion", None), "shaking", False)
         self.floor_margin = 0.20 if vibrating else 0.11

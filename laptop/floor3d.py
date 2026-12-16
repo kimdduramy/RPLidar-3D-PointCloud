@@ -58,6 +58,38 @@ def estimate_height(scans, args, motion):
     raise ValueError(fail)
 
 
+def estimate_ceiling(scans, args, motion):
+    """위쪽에서 넓게 반복되는 수평면이 뚜렷할 때만 벽 탐색 상한을 높인다."""
+    candidates = []
+    previous = scans[0][0]
+    for scan in scans:
+        t, th, d = scan
+        period = np.clip(t - previous, 0, 0.25)
+        previous = t
+        angle = (th - args.down) % 360 - 180
+        valid = (np.abs(angle) < 65) & (d >= args.min_range * 1000) & (d <= args.max_range * 1000)
+        if valid.sum() < 18:
+            continue
+        _, _, _, z = single3d.project(scan, period, np.radians(args.down), motion, None)
+        high = z[valid] + args.height
+        near = np.abs(high - np.percentile(high, 95)) < 0.055
+        if near.sum() >= 12 and len(np.unique(np.floor(angle[valid][near] / 4))) >= 6:
+            candidates.append((np.median(high[near]), *motion.attitude(t), motion.heading(t)))
+    if len(candidates) < 8:
+        return None
+    values = np.asarray(candidates)
+    heights = values[:, 0]
+    hits = values[np.abs(heights - np.median(heights)) <= 0.08]
+    # 같은 자세에서만 보인 면이나 서로 다른 높이의 면이 섞이면 원래 범위를 유지한다.
+    if (len(hits) < max(8, len(scans) * 0.25, len(values) * 0.65)
+            or not np.any(np.ptp(hits[:, 1:], axis=0) > np.radians([3, 4, 12]))):
+        return None
+    ceiling = round(float(np.median(hits[:, 0])), 2)
+    if ceiling > args.height + 1.20:
+        return ceiling, len(hits)
+    return None
+
+
 def load_map(path):
     try:
         with open(path, encoding="utf-8-sig") as f:
