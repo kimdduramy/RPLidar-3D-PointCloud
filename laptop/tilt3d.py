@@ -249,8 +249,11 @@ def main(argv=None):
         a.motion = imu.load(a, scans[-1][0], tilted=True)
         angles, rolls = a.motion.attitude([s[0] for s in scans])
         tilt_mid = float(np.degrees(np.median(angles)))
-        if not 1 < tilt_mid < 85 or np.median(np.abs(rolls)) > np.radians(30):
-            sys.exit("폰 화면은 위로, 폰 윗변은 숙이는 쪽으로 향하게 고정하세요. 기울기를 확인해 주세요.")
+        roll_mid = float(np.degrees(np.median(np.abs(rolls))))
+        print(f"방향 맞춘 뒤 · 앞뒤 {tilt_mid:.1f}° · 좌우 기울기 절댓값 중앙값 {roll_mid:.1f}°")
+        if not 1 < tilt_mid < 85 or roll_mid > 30:
+            sys.exit("자동으로 방향을 맞춘 뒤에도 기울기 범위를 벗어났어요. "
+                     "측정 내내 기기와 라이다가 평행했는지, 센서 파일과 시차가 맞는지 확인하세요.")
         if a.auto_height:
             try:
                 a.height, hits = floor3d.estimate_height(scans, a, a.motion)
