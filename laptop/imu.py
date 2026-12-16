@@ -122,6 +122,34 @@ def calibration(t, rate, at=None, acc=None):
     return bias, v, begin
 
 
+def still_bias(rows, start, end):
+    """3D용 자이로 기준값만 찾는다. 태블릿을 내려놓은 자세는 스캔 각도에 사용하지 않는다."""
+    gyro, accel = (np.asarray(rows[k]) for k in ("gyro", "accel"))
+    if len(gyro) < 50 or len(accel) < 50:
+        return None
+    # 같은 파일 안에서 녹화에 가까운 정지 구간을 우선한다.
+    low = max(start - 60, gyro[0, 0], accel[0, 0])
+    high = min(start + end + 60, gyro[-1, 0], accel[-1, 0])
+    times = np.arange(low, high - 3, 1)
+    for t in sorted(times, key=lambda t: abs(t + 1.5 - start)):
+        blocks = []
+        for data in (gyro, accel):
+            i, j = np.searchsorted(data[:, 0], [t, t + 3])
+            block = data[i:j]
+            if len(block) < 50 or np.ptp(block[:, 0]) < 2.8 or np.max(np.diff(block[:, 0])) > GAP:
+                break
+            blocks.append(block[:, 1:])
+        if len(blocks) < 2:
+            continue
+        g, a = blocks
+        drift = g.mean(axis=0)
+        if (np.linalg.norm(drift) < 0.01 and g.std(axis=0).max() < 0.007
+                and a.std(axis=0).max() < 0.10 and 9.3 < np.linalg.norm(a.mean(axis=0)) < 10.3):
+            print(f"3D 자이로 기준 보정 · 기기가 멈춰 있던 폰 시각 {t:.1f}~{t+3:.1f}초 사용")
+            return drift
+    return None
+
+
 def gravity(t, rate, at, acc, initial, begin):
     """선택한 구간에서 위쪽을 정하고 이전과 이후의 자세를 각각 복원한다."""
     up = np.empty_like(rate)
@@ -152,6 +180,41 @@ def gravity(t, rate, at, acc, initial, begin):
     return up
 
 
+def align_device(up, rate, acc):
+    """3D에서 낮아진 변을 찾고 녹화 전체를 같은 축으로 돌린다. 화면 회전 설정은 쓰지 않는다."""
+    # 위쪽 벡터를 화면에 투영한 뒤 부호를 뒤집으면 낮아진 쪽을 가리킨다.
+    down = -up[:, :2]
+    lengths = np.linalg.norm(down, axis=1)
+    tilt = np.degrees(np.arctan2(lengths, up[:, 2]))
+    angle = float(np.median(tilt))
+    print(f"폰·태블릿 기울기 · 수평 기준 중앙값 {angle:.1f}°")
+    if angle <= 1:
+        raise ValueError("기기가 거의 수평이에요. 3D는 기울여서 찍은 녹화와 그때의 센서 파일을 골라 주세요.")
+    if angle >= 85:
+        raise ValueError("기기가 너무 가파르거나 뒤집혔어요. 화면을 위로 두고 수평에서 20~30° 숙여 주세요.")
+    # 거의 수평인 구간에서는 아래쪽 방향이 흔들리므로 방향 판별에서만 제외한다.
+    use = (tilt > 1) & (tilt < 85)
+    if use.sum() < len(tilt) / 2:
+        raise ValueError("기울어진 구간이 부족해요. 라이다와 동시에 기록한 센서 파일인지 확인해 주세요.")
+    directions = down[use] / lengths[use, None]
+    # 기기마다 충전 단자의 방향과 센서 축이 다르므로 네 변을 모두 시험한다.
+    edges = np.array([[0, 1], [1, 0], [0, -1], [-1, 0]])
+    cosines = directions @ edges.T
+    support = np.mean(cosines >= np.cos(np.radians(35)), axis=0)
+    best = int(np.argmax(support))
+    if support[best] < 0.65:
+        raise ValueError("어느 변이 낮았는지 불분명해요. 같은 측정의 센서 파일인지 확인하세요. "
+                         "대각선이 아닌 한 변을 아래로 두고 기기를 라이다와 평행하게 고정해 주세요.")
+    x, y = edges[best]
+    name = ("+Y", "+X", "-Y", "-X")[best]
+    print(f"폰·태블릿 방향 자동 감지 · 낮은 쪽은 센서 {name} · 기울인 구간 중 {support[best]:.0%}")
+    # 낮은 쪽을 +Y로 통일한다. 중력, 각속도, 가속도에 같은 회전을 적용해야 회전 방향도 유지된다.
+    if best == 0:
+        return up, rate, acc
+    axes = np.array([[y, -x, 0], [x, y, 0], [0, 0, 1]])
+    return up @ axes.T, rate @ axes.T, acc @ axes.T
+
+
 class Motion:
     def __init__(self, args, end, tilted=False):
         rows, batches = read(args.imu)
@@ -166,13 +229,19 @@ class Motion:
         if tilted or rows["accel"]:
             at, acc = series(rows["accel"], start, end, "가속도")
         bias, initial, begin = calibration(t, rate, at, acc)
+        if tilted and np.linalg.norm(bias) > 0.015:
+            stable = still_bias(rows, start, end)
+            if stable is not None:
+                bias = stable
         rate -= bias
         self.t = t
         if acc is not None:
             up = gravity(t, rate, at, acc, initial, begin)
             if not tilted and np.median(up[:, 2]) < np.cos(np.deg2rad(15)):
                 raise ValueError("2D에는 화면이 위를 향하도록 수평으로 걸은 파일을 골라 주세요.")
-            # 폰 위쪽 짧은 변이 숙이는 쪽. 라이다 좌표의 앞, 왼쪽, 위 = 폰 y, -x, z.
+            if tilted:
+                up, rate, acc = align_device(up, rate, acc)
+            # 축을 맞춘 뒤 라이다 좌표의 앞, 왼쪽, 위 = 기기 y, -x, z.
             self.pitch = np.arcsin(np.clip(-up[:, 1], -1, 1))
             self.roll = np.arctan2(-up[:, 0], up[:, 2])
             omega = np.sum(rate * up, axis=1)
@@ -183,6 +252,8 @@ class Motion:
         self.yaw = cumulative_trapezoid(omega, t, initial=0)
 
     def _prepare_tracking(self, rate, at, acc):
+        # 걷는 동안 중력 외의 가속도가 잦으면 바닥점의 높이도 흔들릴 수 있다.
+        self.shaking = np.std(np.linalg.norm(acc, axis=1)) > 0.15
         # 폰 앞·왼쪽·위 축에서의 각속도와 가속도를 수평면 기준으로 변환한다.
         sr, cr = np.sin(self.roll), np.cos(self.roll)
         sp, cp = np.sin(self.pitch), np.cos(self.pitch)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from laptop import live2d, map_compare, single3d, slam2d, tilt3d
+from laptop import floor3d, live2d, map_compare, single3d, slam2d, tilt3d
 
 
 def state(t):
@@ -72,6 +72,40 @@ class SingleTest(unittest.TestCase):
             self.assertNotEqual(left["points"], right["points"])
             self.assertIn("평균 위치 차이", right["delta"])
 
+    def test_recover_and_split(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            walk, phone = simulate(root)
+            args = [str(walk), "--imu", str(phone), "--imu-start", "0", "--height", "1.5"]
+            a = tilt3d.build_parser().parse_args(args)
+            scans = tilt3d.load_walk(walk)
+            motion = tilt3d.imu.load(a, 10, tilted=True)
+            # 16바퀴를 비워도 모서리를 다시 찾는다. 빠진 점과 경로는 억지로 채우지 않는다.
+            missing = [(t, th, np.zeros_like(r) if 21 <= i < 37 else r)
+                       for i, (t, th, r) in enumerate(scans)]
+            cloud, rows = single3d.track(missing, a, motion, None)
+            np.testing.assert_equal(np.flatnonzero(rows[:, 5] == 0), np.arange(21, 37))
+            self.assertLess(abs(rows[-1, 2] - state(rows[-1, 1])[0]), 0.10)
+            self.assertTrue(np.isnan(tilt3d.visible_path(rows)[21:37]).all())
+            self.assertEqual(map_compare.panel(cloud, rows)["breaks"], [21])
+            # 더 길게 끊기면 독립된 두 파일로 보관하고 원래의 바퀴 번호를 유지한다.
+            with walk.open(encoding="utf-8") as f:
+                raw = list(csv.reader(f))
+            for line in raw[1:]:
+                if 21 <= int(line[0]) < 43:
+                    line[3] = "0"
+            with walk.open("w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerows(raw)
+            tilt3d.main(args + ["--compare"])
+            for name, begin, end, other in (("single", 0, 20, "part02"), ("part02", 43, 59, "single")):
+                page = (root / f"room_{name}_3d.html").read_text(encoding="utf-8")
+                self.assertIn(f"room_{other}_3d.html", page)
+                self.assertTrue((root / f"room_{name}_3d.ply").is_file())
+                path = np.loadtxt(root / f"room_{name}_traj.csv", delimiter=",", skiprows=1)
+                np.testing.assert_equal(path[:, 0], np.arange(begin, end + 1))
+                np.testing.assert_equal(path[0, 2:4], 0)
+            self.assertIn("부분 결과", (root / "room_single_3d_compare.html").read_text(encoding="utf-8"))
+
     def test_matching_scans_only(self):
         a = np.array([[2, 1, 2, 3, 0, 1], [3, 2, 50, 50, 0, 0], [4, 3, 1, 2, 0, 1]])
         b = np.array([[3, 2, 0, 0, 0, 1], [2, 1, 2.03, 3.04, 0, 1]])
@@ -96,6 +130,81 @@ class SingleTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 walk, _ = simulate(Path(d))
                 tilt3d.main([str(walk)])
+
+    def test_floor_and_auto_height(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            walk, phone = simulate(root)
+            args = [str(walk), "--imu", str(phone), "--imu-start", "0", "--auto-height"]
+            tilt3d.main(args)
+            traj = root / "room_single_traj.csv"
+            ply = root / "room_single_3d.ply"
+            data = np.loadtxt(traj, delimiter=",", skiprows=1)
+            np.testing.assert_allclose(data[:, 6], 1.5, atol=0.02)
+            original = traj.read_bytes(), ply.read_bytes()
+            floor = root / "같은 방_map.csv"
+            x, y = np.linspace(-2, 3, 120), np.linspace(-2, 2, 120)
+            walls = np.vstack(
+                [np.c_[x, x * 0 + 2], np.c_[x, x * 0 - 2], np.c_[y * 0 - 2, y], np.c_[y * 0 + 3, y]]
+            )
+            np.savetxt(
+                floor, floor3d.rotate(walls, -20) + [2, -1], header="x_m,y_m", comments="", delimiter=","
+            )
+            tilt3d.main(args + ["--map", str(floor)])
+            self.assertEqual(original, (traj.read_bytes(), ply.read_bytes()))
+            page = (root / "room_single_3d.html").read_text(encoding="utf-8")
+            self.assertIn("같은 방_map.csv", page)
+            pose = json.JSONDecoder().raw_decode(page.split("const floorPose=")[1])[0]
+            self.assertLess(abs(pose[2] - 20), 2)
+            fitted = floor3d.rotate(floor3d.load_map(floor), pose[2]) + pose[:2]
+            self.assertLess(np.mean(np.linalg.norm(fitted - walls, axis=1)), 0.10)
+
+    def test_fixed_wall_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            walk, phone = simulate(Path(d))
+            a = tilt3d.build_parser().parse_args([str(walk), "--imu", str(phone), "--imu-start", "0"])
+            motion = tilt3d.imu.load(a, 10, tilted=True)
+            # 시작할 때 숙인 쪽 빔은 바닥에 닿기 전에 정면 벽에 닿는다.
+            with self.assertRaisesRegex(ValueError, "직접 입력"):
+                floor3d.estimate_height(tilt3d.load_walk(walk)[:12], a, motion)
+
+    def test_floor_input(self):
+        with tempfile.TemporaryDirectory() as d:
+            walk, _ = simulate(Path(d))
+            with self.assertRaisesRegex(ValueError, "map.csv"):
+                floor3d.load_map(walk)
+            walk.write_text("x_m,y_m\n1,0\n1,2\n1,nan\n")
+            with self.assertRaisesRegex(ValueError, "map.csv"):
+                floor3d.load_map(walk)
+        pose, hint = floor3d.align_map(np.ones((10, 2)), np.zeros((3, 3)))
+        np.testing.assert_equal(pose, [0, 0, 0])
+        self.assertIn("원래 위치", hint)
+
+    def test_tablet_edges(self):
+        # 태블릿의 오른쪽이 센서 +X인 경우와 충전 단자가 -Y인 경우 등을 같은 움직임으로 비교한다.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            walk, phone = simulate(root)
+            with phone.open(encoding="utf-8") as f:
+                rows = list(csv.reader(f))
+            args = [str(walk), "--imu", str(phone), "--imu-start", "90.258", "--auto-height"]
+            reference = None
+            for edge in ("+Y", "+X", "-X", "-Y"):
+                with self.subTest(edge=edge):
+                    with phone.open("w", newline="", encoding="utf-8") as f:
+                        writer = csv.writer(f)
+                        writer.writerow(rows[0])
+                        for t, sensor, x, y, z, unit in rows[1:]:
+                            x, y = float(x), float(y)
+                            raw = {"+Y": (x, y), "+X": (y, -x), "-X": (-y, x), "-Y": (-x, -y)}
+                            writer.writerow([float(t) + 90.258, sensor, *raw[edge], z, unit])
+                    raw_file = phone.read_bytes()
+                    tilt3d.main(args)
+                    self.assertEqual(phone.read_bytes(), raw_file)
+                    result = (root / "room_single_traj.csv").read_bytes(), (root / "room_single_3d.ply").read_bytes()
+                    if reference is None:
+                        reference = result
+                    self.assertEqual(reference, result)
 
 
 class LiveTest(unittest.TestCase):

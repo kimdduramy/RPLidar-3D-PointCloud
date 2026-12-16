@@ -67,7 +67,7 @@ MAIN_HINTS = {
     "blind": "가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요",
 }
 # 화면에 칸을 만들지 않는 옵션 (GUI가 알아서 정함)
-HIDDEN = {"2d": {"file", "no_show", "imu", "imu_start", "compare"}, "3d": {"file", "show", "imu", "imu_start", "compare"}}
+HIDDEN = {"2d": {"file", "no_show", "imu", "imu_start", "compare"}, "3d": {"file", "show", "imu", "imu_start", "compare", "auto_height"}}
 
 SINGLE_OPTIONS = {"min_range", "max_range", "voxel"}
 ALIGN_TEXT = {"stretch": "stretch — 다른 녹화에서 경로를 빌려옴", "time": "time — 같은 순간 기록"}
@@ -712,7 +712,7 @@ class App:
         self.phone_folder_btn = ttk.Button(c, text="저장 폴더 열기", command=lambda: open_path(str(self.phone_dir)),
                                            state="normal" if self.phone_dir.is_dir() else "disabled")
         self.phone_folder_btn.pack(anchor="w", pady=4)
-        self._hint(c, "폰을 라이다와 평행하게 고정하고 화면은 위로, 윗변은 숙일 쪽으로 맞춰요. "
+        self._hint(c, "폰·태블릿은 화면을 위로, 라이다와 평행하게 고정해요. 네 변 중 한쪽을 숙이면 돼요. "
                    "3D는 LiDAR IMU에서 gyro와 accel이 모두 필요해요.", 445).pack(anchor="w")
         self._set_preview(sf, None, "핸드폰 센서 기록",
                           "처음에는 phyphox의 자이로스코프 실험으로 확인해요. 두 센서를 같이 쓰려면 "
@@ -2168,7 +2168,7 @@ class App:
         self._hint(entry, "  자동 연결 시 비워 두세요.").pack(side="left")
         hint = "라이다 0초일 때의 폰 경과 시간이에요. 보정 결과는 따로 저장해요."
         if mode == "3d":
-            hint += " 폰 윗변을 숙인 쪽에 맞춰요. 고정 각도 대신 센서 값을 써요."
+            hint += " 폰·태블릿의 낮은 쪽은 센서로 자동 감지해요."
             def change_tilt(*_):
                 self._mode_changed()
                 self._picked_3d()
@@ -2323,8 +2323,21 @@ class App:
         self._file_row(self.route_box, 0, "위치(경로) 파일", self.poses3d, self._trajs,
                        [("경로 파일", "*_traj.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")])
         self.single_hint = self._hint(f, "수평 녹화 없이 기울인 파일과 같은 때의 LiDAR IMU 기록으로 "
-                                      "경로를 추정해요. 폰 윗변을 숙인 방향에 맞추세요.", 460)
+                                      "경로를 추정해요. 태블릿을 가로로 고정한 녹화도 쓸 수 있어요.", 460)
         self.single_hint.grid(row=3, column=0, columnspan=3, sticky="w")
+
+        self.floor_map = tk.StringVar()
+        self.file3d.trace_add("write", lambda *_: self.floor_map.set(""))
+        self.floor_box = ttk.LabelFrame(f, text="3D 아래에 2D 지도 깔기 · 선택", padding=8)
+        self.floor_box.grid(row=8, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        self.floor_box.columnconfigure(1, weight=1)
+        self._file_row(self.floor_box, 0, "2D 지도", self.floor_map,
+                       lambda: find_files(lambda n: n.lower().endswith("_map.csv"), self.settings.get("last_dir")),
+                       [("2D 지도", "*_map.csv"), ("CSV", "*.csv")], width=24)
+        ttk.Button(self.floor_box, text="비우기", command=lambda: self.floor_map.set("")).grid(row=0, column=3)
+        self._hint(self.floor_box, "같은 공간의 *_map.csv가 있으면 골라요. 비워도 3D를 만들 수 있어요. "
+                   "벽에 맞춰 배치하고 3D 뷰어에서 조절할 수 있어요.", 440).grid(
+                       row=1, column=0, columnspan=4, sticky="w")
 
         # 높이 정하는 방법
         self.mode3d = tk.StringVar(value="ceiling")
@@ -2353,6 +2366,13 @@ class App:
         self.angle_hint = ttk.Label(box, foreground="#b05000", font=self.bold_font)
         self.angle_hint.grid(row=4, column=3, sticky="w", padx=4)
 
+        self.auto_height = ttk.Radiobutton(box, text="폰 기울기와 라이다로 높이 자동 추정", value="auto",
+                                           variable=self.mode3d, command=self._mode_changed)
+        self.auto_height.grid(row=5, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        self.auto_hint = self._hint(box, "평평한 바닥이 여러 각도에서 보일 때 사용해요. "
+                                    "녹화 전체에 한 높이를 적용해요.", 420)
+        self.auto_hint.grid(row=6, column=0, columnspan=4, sticky="w", padx=(20, 0))
+
         # 숙인 방향
         self.down3d = tk.StringVar(value="0")
         dbox = ttk.LabelFrame(f, text="아래로 숙인 쪽", padding=8)
@@ -2360,7 +2380,7 @@ class App:
         ttk.Radiobutton(dbox, text="라이다 0° 표시(삼각형) 쪽  (--down 0)", value="0",
                         variable=self.down3d).pack(anchor="w")
         ttk.Radiobutton(dbox, text="반대쪽  (--down 180)", value="180", variable=self.down3d).pack(anchor="w")
-        ttk.Label(dbox, text="3D가 거꾸로 보이거나 천장 높이가 이상하면 이것을 바꿔 보세요.",
+        ttk.Label(dbox, text="라이다 본체의 삼각형을 기준으로 골라요. 폰·태블릿은 자동 감지해요.",
                   foreground="#555").pack(anchor="w")
 
         # 위치 맞추기
@@ -2378,7 +2398,7 @@ class App:
         adv = [o for o in self.opts["3d"] if o["dest"] not in MAIN_OPTIONS["3d"] and o["dest"] not in HIDDEN["3d"]]
         self._imu_box(f, 7, "3d", self.file3d)
         self.adv3d = Collapsible(f, "고급 옵션 (거리 범위와 점 간격 등)")
-        self.adv3d.grid(row=8, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        self.adv3d.grid(row=9, column=0, columnspan=3, sticky="we", pady=(10, 0))
         self.form3d_adv = OptionForm(self.adv3d.body, adv)
         self.form3d_adv.pack(fill="x")
         self.legacy_widgets = [widget for row, option in enumerate(adv)
@@ -2386,7 +2406,7 @@ class App:
                                for widget in self.form3d_adv.grid_slaves(row=row)]
 
         btns = ttk.Frame(f)
-        btns.grid(row=9, column=0, columnspan=3, sticky="w", pady=12)
+        btns.grid(row=10, column=0, columnspan=3, sticky="w", pady=12)
         b = ttk.Button(btns, text="3D 만들기", style="Run.TButton", command=self.run_3d)
         b.pack(side="left")
         self.run_buttons.append(b)
@@ -2400,7 +2420,10 @@ class App:
         single = self.single3d.get()
         for box in (self.route_box, self.align_box):
             box.grid_remove() if single else box.grid()
-        self.single_hint.grid() if single else self.single_hint.grid_remove()
+        for box in (self.single_hint, self.floor_box, self.auto_height, self.auto_hint):
+            box.grid() if single else box.grid_remove()
+        if not single and self.mode3d.get() == "auto":
+            self.mode3d.set("direct")
         self.imu_box3d.configure(text="스마트폰 센서 · 필수" if single else "스마트폰 보정 · 선택")
         self.imu_toggle3d.configure(state="disabled" if single else "normal",
                                     text="폰과 라이다로 경로와 기울기 추정" if single else "폰으로 앞뒤·좌우 기울기 보정")
@@ -2413,7 +2436,7 @@ class App:
     def _mode_changed(self):
         ceil = self.mode3d.get() == "ceiling"
         self.ceil_entry.configure(state="normal" if ceil else "disabled")
-        self.height_entry.configure(state="disabled" if ceil else "normal")
+        self.height_entry.configure(state="normal" if self.mode3d.get() == "direct" else "disabled")
         use_phone = self.imu_fields["3d"][0].get()
         self.angle_hint.configure(text="폰으로 자동 측정해요." if use_phone else
                                   "°  수평 기준 (수직에서 25°면 65°). 비우면 자동 계산")
@@ -2459,7 +2482,14 @@ class App:
             return
         try:
             args = [] if single else ["--poses", poses]
-            if self.mode3d.get() == "ceiling":
+            if single and self.floor_map.get().strip():
+                floor = self.floor_map.get().strip()
+                if not os.path.isfile(absp(floor)):
+                    raise ValueError("2D 지도 파일이 없어요. 다시 선택하거나 [비우기]를 누르세요.")
+                args += ["--map", floor]
+            if single and self.mode3d.get() == "auto":
+                args += ["--auto-height"]
+            elif self.mode3d.get() == "ceiling":
                 c = self.ceiling3d.get().strip()
                 if not c:
                     raise ValueError("천장 높이(m)를 넣어 주세요. 모르면 '높이·기울기 직접 입력'을 고르세요.")
@@ -2502,9 +2532,14 @@ class App:
             return
         main = next((ln.strip() for ln in lines if ln.startswith("높이 ") and "기울기" in ln), "")
         m = next((re.search(r"천장 높이 약 [\d.]+ ?m", ln) for ln in lines if ln.startswith("확인용:")), None)
-        summary = "\n".join(x for x in [main.split(", 숙인")[0], m.group(0) if m else ""] if x)
+        route = next((ln.strip() for ln in lines if ln.startswith("추정 경로 ·")), "")
+        summary = "\n".join(x for x in [main.split(", 숙인")[0], m.group(0) if m else "", route] if x)
         warn = [ln.strip() for ln in lines if ln.strip().startswith("⚠")]
         hint = "실제 천장과 많이 다르면 '아래로 숙인 쪽'을 바꿔 보세요."
+        if any(ln.startswith("높이 자동 추정 ·") for ln in lines):
+            hint = "자동 추정한 높이를 확인하세요. 바닥이 잘 안 보인다면 높이를 직접 넣어 보세요."
+        if any(ln.startswith("2D 바닥 지도 ·") for ln in lines):
+            hint += " [3D 뷰어 열기]에서 바닥 지도를 조절할 수 있어요."
         base += "_3d"
         if compare:
             open_in_browser(base + "_compare.html")
@@ -2771,7 +2806,7 @@ class App:
         if self.form3d_adv is not None:
             self.file3d.set(t3.get("file", ""))
             self.poses3d.set(t3.get("poses", ""))
-            if t3.get("mode") in ("ceiling", "direct"):
+            if t3.get("mode") in ("ceiling", "direct", "auto"):
                 self.mode3d.set(t3["mode"])
             self.ceiling3d.set(t3.get("ceiling", ""))
             self.height3d.set(t3.get("height", "2.0"))

@@ -54,6 +54,18 @@ def room():
 
 
 class FusionTest(unittest.TestCase):
+    def test_still_bias(self):
+        # 시작 시각부터 천천히 돌면 그 이전의 안정된 자이로 표본만 기준으로 삼는다.
+        t = np.arange(0, 10, 0.02)
+        zero = np.zeros(len(t))
+        gyro = np.c_[t, zero, zero, np.where(t < 4, 0.002, 0.060)]
+        accel = np.c_[t, zero, zero, zero + 9.81]
+        rows = {"gyro": gyro, "accel": accel}
+        np.testing.assert_allclose(imu.still_bias(rows, 5, 4), [0, 0, 0.002])
+        accel[:, 1] = np.sin(t * 10)
+        self.assertIsNone(imu.still_bias(rows, 5, 4))
+        self.assertIsNone(imu.still_bias({"gyro": gyro, "accel": []}, 5, 4))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -161,3 +173,17 @@ class FusionTest(unittest.TestCase):
         poses = np.array([[0, 0, 0, 0, 0], [1, 1, 0, 0, 0]])
         p = tilt3d.build_cloud([(1, np.array([90]), np.array([1000]))], poses, a, None)
         np.testing.assert_allclose(p[0], [0, -np.cos(np.pi / 6), 2.2], atol=1e-8)
+
+    def test_unclear_mount(self):
+        # 수평, 대각선, 중간에 고정 방향이 바뀐 기기를 임의로 회전하지 않는다.
+        up = np.tile([0.0, 0.0, 1.0], (40, 1))
+        rate = np.zeros_like(up)
+        with self.assertRaisesRegex(ValueError, "수평"):
+            imu.align_device(up, rate, up * 9.81)
+        up[:] = [-0.4, -0.4, np.sqrt(0.68)]
+        with self.assertRaisesRegex(ValueError, "불분명"):
+            imu.align_device(up, rate, up * 9.81)
+        up[:20] = [0.5, 0, np.sqrt(0.75)]
+        up[20:] = [-0.5, 0, np.sqrt(0.75)]
+        with self.assertRaisesRegex(ValueError, "불분명"):
+            imu.align_device(up, rate, up * 9.81)
