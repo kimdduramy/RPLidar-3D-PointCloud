@@ -1,6 +1,9 @@
 """녹화마다 실제로 받은 센서 값이 안정된 뒤 출발을 한 번만 안내하는지 확인한다."""
 
 import unittest
+from unittest.mock import patch
+
+from laptop import live2d, slam2d
 
 from laptop.start_guide import StartGuide
 
@@ -43,11 +46,15 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(self.feed(39), "signal")
 
     def test_no_calibration(self):
-        self.assertEqual(self.feed(31, spin=0.3), "error")
-        self.assertEqual(self.feed(45), "error")
+        self.assertEqual(self.feed(31, spin=0.3), "wait")
+        self.assertEqual(self.feed(76, spin=0.3), "error")
+
+    def test_late_still(self):
+        self.assertEqual(self.feed(32, spin=0.3), "wait")
+        self.assertEqual(self.feed(44), "signal")
 
     def test_accel(self):
-        self.assertEqual(self.feed(31, gravity=0), "error")
+        self.assertEqual(self.feed(76, gravity=0), "error")
 
     def test_data_gap(self):
         self.assertEqual(self.feed(31, gap=True), "error")
@@ -74,6 +81,36 @@ class GuideTest(unittest.TestCase):
         self.st.update(tilt=22)
         self.anchors.clear()
         self.assertEqual(self.check(), "error")
+
+    def test_phone_signal(self):
+        args = live2d.build_parser().parse_args(["--no-save"])
+        live = live2d.Live(args, slam2d.build_parser().parse_args(["live"]))
+        live._new_session(42)
+        with patch("time.monotonic", return_value=30):
+            live.last_rx = 30
+            live.set_cue("41", "signal", "이전 녹화")
+            self.assertNotIn("cue", live.state(0, 0, 0))
+            live.set_cue("42", "signal", StartGuide.SIGNAL)
+            self.assertEqual(live.state(0, 0, 0)["cue"]["text"], StartGuide.SIGNAL)
+        with patch("time.monotonic", return_value=33):
+            live.last_rx = 33
+            self.assertNotIn("cue", live.state(0, 0, 0))
+            live.set_cue("42", "signal", StartGuide.SIGNAL)
+            live.set_cue("42", None, "")
+            self.assertNotIn("cue", live.state(0, 0, 0))
+
+    def test_handheld(self):
+        for k in range(31):
+            batch = {"gyro": [], "accel": []}
+            for i in range(k*10-9, k*10+1):
+                t = 90+i/50
+                batch["gyro"].append((t, 0.085 if i % 2 else -0.085, 0, 0))
+                batch["accel"].append((t, 0, -3.2, 9.25))
+            now = 100+k/5
+            self.guide.add(now-0.01, now+0.01, True, batch)
+        self.last = 30
+        self.st["t"] = 6
+        self.assertEqual(self.check(), "signal")
 
     def test_2d_gyro(self):
         self.st.update(mode="2d")

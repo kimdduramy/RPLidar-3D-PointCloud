@@ -56,6 +56,8 @@ class StartGuide:
         if self.mode == "3d":
             if not st.get("imu3d"):
                 return "error", "폰 보정이 꺼져 있어요"
+            if (st.get("error3d") or "").startswith("영점 찾는 중"):
+                return "wait", st["error3d"]
             if st.get("error3d"):
                 return "error", st["error3d"].split(". ")[0]
         if self.started:
@@ -80,12 +82,17 @@ class StartGuide:
         if stop < self.WAIT:
             return "wait", "6초 구간의 센서 값 대기 중"
         try:
-            # 처음 6초의 영점이 유효해야 저장 뒤에도 같은 기준으로 보정할 수 있다.
+            # 저장 후 보정과 같은 영점 탐색 범위를 적용한다.
             data = []
             for k in self.required:
                 label = "자이로" if k == "gyro" else "가속도"
                 data.extend(imu.series(self.samples[k], start, stop, label))
-            imu.calibration(*data, quiet=True)
+            try:
+                imu.calibration(*data, quiet=True)
+            except ValueError:
+                if data[0][-1] < imu.CALIBRATION_LIMIT:
+                    return "wait", f"영점 찾는 중 · 가만히 계세요 ({stop:.1f}/{imu.CALIBRATION_LIMIT:.0f}초)"
+                raise
         except ValueError as exc:
             self.failed = str(exc).split(". ")[0].rstrip(".") + ". 다시 녹화하세요"
             return "error", self.failed

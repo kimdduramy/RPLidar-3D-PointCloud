@@ -9,6 +9,10 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif; color: var(--ink); background: #f6f7f9; overflow: hidden; }
   #wrap { display: flex; flex-direction: column; height: 100%; }
+  #cue { padding: 12px; text-align: center; font-weight: 750; font-size: 18px; background: #fff0ce; color: #804500; }
+  #cue[data-state="signal"] { background: #087044; color: white; font-size: clamp(22px, 5vw, 32px); }
+  #cue[data-state="go"] { background: #d9f5e6; color: #125637; }
+  #cue[data-state="error"] { background: #ffe2e1; color: #9e221b; }
   #bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; background: #fff; border-bottom: 1px solid var(--line); font-size: 15px; }
   #dot { width: 14px; height: 14px; border-radius: 50%; background: #aaa; flex: none; }
   #status { font-weight: 700; }
@@ -29,6 +33,7 @@
 </head>
 <body>
 <div id="wrap">
+  <div id="cue" role="status" aria-live="polite" hidden></div>
   <div id="bar">
     <span id="dot"></span><span id="status">연결 중…</span>
     <span class="stat">시간 <b id="t">-</b></span>
@@ -202,7 +207,22 @@ function setStatus(color, text) {
   document.getElementById("status").textContent = text;
 }
 
+let cueTimeout;
+function showCue(cue) {
+  const el = document.getElementById("cue");
+  clearTimeout(cueTimeout);
+  const height = el.offsetHeight;
+  el.hidden = !cue;
+  if (cue) {
+    el.dataset.state = cue.state;
+    if (el.textContent !== cue.text) el.textContent = cue.text;
+    cueTimeout = setTimeout(() => showCue(null), 2000);
+  }
+  if (height !== el.offsetHeight) resize();
+}
+
 function update(st) {
+  showCue(st.cue);
   if (st.sid !== sid) { sid = st.sid; mapPts = []; traj = []; center = null; }
   if (st.map0 === mapPts.length) mapPts = mapPts.concat(st.map); else mapPts = [];
   if (st.traj0 === traj.length) traj = traj.concat(st.traj); else traj = [];
@@ -260,6 +280,7 @@ async function poll() {
     update(await res.json());
     failSince = null;
   } catch (e) {
+    showCue(null);
     if (failSince === null) failSince = Date.now();
     if (Date.now() - failSince > 2000) {
       setStatus("#aaa", "노트북과 연결 끊김 — 녹화는 파이에서 계속 중");

@@ -1328,7 +1328,16 @@ class App:
         self.map_np = np.zeros((0, 3))
         self.map_img = None
 
+    def _phone_cue(self, state, text):
+        if self.guide and self.live_proc and self.anchor_session:
+            try:
+                self.live_proc.stdin.write("CUE " + json.dumps([self.anchor_session, state, text]) + "\n")
+                self.live_proc.stdin.flush()
+            except (OSError, ValueError):
+                pass  # 지도 종료 중에는 노트북 안내만 남긴다.
+
     def _cue(self, state, text):
+        self._phone_cue(state, text)
         bg, fg = {"wait": ("#fff0ce", "#804500"), "signal": ("#087044", "white"),
                   "go": ("#d9f5e6", "#125637"), "error": ("#ffe2e1", "#9e221b")}[state]
         self.cue.configure(text=text, bg=bg, fg=fg)
@@ -1371,11 +1380,12 @@ class App:
             self.signal_time = time.monotonic()
             self.log("[스마트폰] 6초 영점 확인 · 출발하세요!")
             self.root.bell()
-        elif status == "go" and self.signal_time and time.monotonic() - self.signal_time < 4:
+        elif status == "go" and self.signal_time and time.monotonic() - self.signal_time < 8:
             status, text = "signal", self.guide.SIGNAL
         self._cue(status, text)
 
     def _clear_guide(self):
+        self._phone_cue(None, "")
         self.guide = self.signal_time = None
         self._sensor_display()
 
@@ -1383,7 +1393,7 @@ class App:
         if self.closing:
             return
         self._sensor_display()
-        watch = self.page == "record" or (self.guide and not self.guide.started)
+        watch = self.page == "record" or self.guide is not None
         if self.live_proc is not None and self.live_ready and not self.map_busy and watch:
             self.map_busy = True
             url = (f"{self.live_local_url}/state.json?sid={self.map_sid}"

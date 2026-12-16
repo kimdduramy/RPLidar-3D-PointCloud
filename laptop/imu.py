@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
 
+CALIBRATION_LIMIT = 15.0  # 출발 대기는 최소 6초, 영점 탐색은 최대 15초
+GYRO_NOISE = 0.10  # 손에 든 기기의 축별 각속도 표준편차 허용값(rad/s)
 GAP = 0.25  # 이보다 오래 센서 값이 비면 사이를 추측하지 않는다.
 
 
@@ -90,9 +92,12 @@ def unit(v):
 def calibration(t, rate, at=None, acc=None, *, quiet=False):
     """첫 1.5초가 흔들렸으면 초반에 실제로 멈춘 구간을 찾는다. 시간축은 바꾸지 않는다."""
     best = None
-    limit = min(6.0, t[-1])
+    limit = min(CALIBRATION_LIMIT, t[-1])
     enough = gyro_ok = False
     for begin in np.arange(0, limit - 1.5 + 1e-6, 0.1):
+        # 첫 6초에 찾았으면 이후 걷다가 잠시 멈춘 구간으로 바꾸지 않는다.
+        if begin > 4.5 and best is not None:
+            break
         sl = slice(np.searchsorted(t, begin), np.searchsorted(t, begin + 1.5, side="right"))
         block = rate[sl]
         if len(block) < 8 or np.ptp(t[sl]) < 1.25:
@@ -101,7 +106,7 @@ def calibration(t, rate, at=None, acc=None, *, quiet=False):
         bias = np.median(block, axis=0)
         speed = np.linalg.norm(bias)
         noise = np.std(block, axis=0).max()
-        if speed > 0.08 or noise > 0.06:
+        if speed > 0.08 or noise > GYRO_NOISE:
             continue
         gyro_ok = True
         v = None
@@ -115,9 +120,12 @@ def calibration(t, rate, at=None, acc=None, *, quiet=False):
             if not 8.5 < np.linalg.norm(v) < 11.1 or v[2] < 1 or shake > 0.7:
                 continue
             score += shake / 0.7
+        # 기존 기준을 통과하던 구간을 우선한다.
+        if noise > 0.06:
+            score += 4
         if best is None or score < best[0]:
             best = (score, begin, bias, v)
-        if begin == 0:
+        if begin == 0 and noise <= 0.06:
             break  # 처음부터 안정적이면 기존 구간을 사용한다.
     if best is None:
         if not enough:
