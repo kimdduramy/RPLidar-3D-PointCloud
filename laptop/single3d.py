@@ -23,7 +23,7 @@ def level(x, y, z, pitch, roll):
 
 
 def project(scan, period, down, motion, fixed):
-    """폰 위쪽이 숙인 방향. 평면 회전 전의 라이다 0도 축을 기준으로 돌려놓는다."""
+    """기기 축을 맞춘 뒤 +Y가 숙인 방향. 평면 회전 전의 라이다 0도 축을 기준으로 돌려놓는다."""
     t, th, d = scan
     bt = t - period * (1 - np.arange(len(d)) / max(1, len(d)))
     a = -np.radians(th) + down

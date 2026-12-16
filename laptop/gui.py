@@ -695,7 +695,7 @@ class App:
         self.phone_folder_btn = ttk.Button(c, text="저장 폴더 열기", command=lambda: open_path(str(self.phone_dir)),
                                            state="normal" if self.phone_dir.is_dir() else "disabled")
         self.phone_folder_btn.pack(anchor="w", pady=4)
-        self._hint(c, "폰을 라이다와 평행하게 고정하고 화면은 위로, 윗변은 숙일 쪽으로 맞춰요. "
+        self._hint(c, "폰·태블릿은 화면을 위로, 라이다와 평행하게 고정해요. 네 변 중 한쪽을 숙이면 돼요. "
                    "3D는 LiDAR IMU에서 gyro와 accel이 모두 필요해요.", 445).pack(anchor="w")
         self._set_preview(sf, None, "핸드폰 센서 기록",
                           "처음에는 phyphox의 자이로스코프 실험으로 확인해요. 두 센서를 같이 쓰려면 "
@@ -1960,7 +1960,7 @@ class App:
         self._hint(entry, "  자동 연결 시 비워 두세요.").pack(side="left")
         hint = "라이다 0초일 때의 폰 경과 시간이에요. 보정 결과는 따로 저장해요."
         if mode == "3d":
-            hint += " 폰 윗변을 숙인 쪽에 맞춰요. 고정 각도 대신 센서 값을 써요."
+            hint += " 폰·태블릿의 낮은 쪽은 센서로 자동 감지해요."
             def change_tilt(*_):
                 self._mode_changed()
                 self._picked_3d()
@@ -2115,7 +2115,7 @@ class App:
         self._file_row(self.route_box, 0, "위치(경로) 파일", self.poses3d, self._trajs,
                        [("경로 파일", "*_traj.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")])
         self.single_hint = self._hint(f, "수평 녹화 없이 기울인 파일과 같은 때의 LiDAR IMU 기록으로 "
-                                      "경로를 추정해요. 폰 윗변을 숙인 방향에 맞추세요.", 460)
+                                      "경로를 추정해요. 태블릿을 가로로 고정한 녹화도 쓸 수 있어요.", 460)
         self.single_hint.grid(row=3, column=0, columnspan=3, sticky="w")
 
         self.floor_map = tk.StringVar()
@@ -2172,7 +2172,7 @@ class App:
         ttk.Radiobutton(dbox, text="라이다 0° 표시(삼각형) 쪽  (--down 0)", value="0",
                         variable=self.down3d).pack(anchor="w")
         ttk.Radiobutton(dbox, text="반대쪽  (--down 180)", value="180", variable=self.down3d).pack(anchor="w")
-        ttk.Label(dbox, text="3D가 거꾸로 보이거나 천장 높이가 이상하면 이것을 바꿔 보세요.",
+        ttk.Label(dbox, text="라이다 본체의 삼각형을 기준으로 골라요. 폰·태블릿은 자동 감지해요.",
                   foreground="#555").pack(anchor="w")
 
         # 위치 맞추기

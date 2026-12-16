@@ -145,3 +145,29 @@ class SingleTest(unittest.TestCase):
         pose, hint = floor3d.align_map(np.ones((10, 2)), np.zeros((3, 3)))
         np.testing.assert_equal(pose, [0, 0, 0])
         self.assertIn("원래 위치", hint)
+
+    def test_tablet_edges(self):
+        # 태블릿의 오른쪽이 센서 +X인 경우와 충전 단자가 -Y인 경우 등을 같은 움직임으로 비교한다.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            walk, phone = simulate(root)
+            with phone.open(encoding="utf-8") as f:
+                rows = list(csv.reader(f))
+            args = [str(walk), "--imu", str(phone), "--imu-start", "90.258", "--auto-height"]
+            reference = None
+            for edge in ("+Y", "+X", "-X", "-Y"):
+                with self.subTest(edge=edge):
+                    with phone.open("w", newline="", encoding="utf-8") as f:
+                        writer = csv.writer(f)
+                        writer.writerow(rows[0])
+                        for t, sensor, x, y, z, unit in rows[1:]:
+                            x, y = float(x), float(y)
+                            raw = {"+Y": (x, y), "+X": (y, -x), "-X": (-y, x), "-Y": (-x, -y)}
+                            writer.writerow([float(t) + 90.258, sensor, *raw[edge], z, unit])
+                    raw_file = phone.read_bytes()
+                    tilt3d.main(args)
+                    self.assertEqual(phone.read_bytes(), raw_file)
+                    result = (root / "room_single_traj.csv").read_bytes(), (root / "room_single_3d.ply").read_bytes()
+                    if reference is None:
+                        reference = result
+                    self.assertEqual(reference, result)
