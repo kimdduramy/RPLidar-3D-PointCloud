@@ -49,6 +49,7 @@ laptop/view3d.py       [노트북] 3D 보기
 laptop/merge_icp.py    [노트북] 여러 위치 합치기 → merged.ply
 chungmi/               공용 코드 (3D 변환, CSV 읽기/쓰기)
 docs/CSV_FORMAT.md     팀 공용 CSV 형식
+cad/                   톤파형 스캐너 3D 설계 (FreeCAD 매크로, 인쇄 부품)
 ```
 
 ## ① 걸으면서 2D 지도
