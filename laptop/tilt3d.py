@@ -32,6 +32,7 @@
 """
 import argparse
 from html import escape
+from urllib.parse import quote
 import json
 import copy
 import base64
@@ -136,7 +137,14 @@ def b64_int16(arr_m):
     return base64.b64encode(np.round(arr_m * 100).astype(np.int16).tobytes()).decode()
 
 
-def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, floor_pose=None):
+def visible_path(poses):
+    xy = poses[:, 2:4].copy()
+    if poses.shape[1] == 7:
+        xy[poses[:, 5] == 0] = np.nan
+    return xy
+
+
+def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, floor_pose=None, nav=""):
     rng = np.random.default_rng(0)
     if len(P) > max_points:
         P = P[rng.choice(len(P), max_points, replace=False)]
@@ -144,7 +152,11 @@ def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, 
     top = max(1.0, round(float(np.percentile(P[:, 2], 99)), 1))
     with open(os.path.join(HERE, "viewer_template.html"), encoding="utf-8") as f:
         html = f.read()
-    rep = {"{{PTS}}": b64_int16(P), "{{PATH}}": b64_int16(path_xy[::4]),
+    # 경로를 놓친 구간을 가로지르는 선을 그리지 않는다.
+    valid = np.isfinite(path_xy).all(axis=1)
+    runs = np.split(path_xy, np.flatnonzero(valid[1:] != valid[:-1]) + 1)
+    paths = [b64_int16(run) for run in runs if len(run) and np.isfinite(run[0]).all()]
+    rep = {"{{PTS}}": b64_int16(P), "{{PATHS}}": json.dumps(paths), "{{SECTIONS}}": nav,
            "{{MAP}}": b64_int16(map_xy) if map_xy is not None else "",
            "{{TOPZ}}": str(top), "{{CUTMAX}}": f"{top + 0.7:.2f}",
            "{{FLOOR_POSE}}": json.dumps(floor_pose.tolist() if floor_pose is not None else None),
@@ -171,7 +183,7 @@ def write_png(path, P, poses, title, floor=None):
     if floor is not None:
         ax[0].scatter(*floor.T, s=3, color="#b43ebe", alpha=0.65)
     ax[0].scatter(P[m, 0], P[m, 1], s=0.5, c=P[m, 2], cmap="turbo", vmin=0, vmax=top)
-    ax[0].plot(poses[:, 2], poses[:, 3], "k-", lw=1)
+    ax[0].plot(*visible_path(poses).T, "k-", lw=1)
     ax[0].set_aspect("equal")
     ax[0].set_title("top view, height 0.3-1.8 m (walls, desks)")
     ax[1].scatter(P[:, 0], P[:, 2], s=0.3, c=P[:, 2], cmap="turbo", vmin=0, vmax=top)
@@ -209,6 +221,20 @@ def build_parser():
     ap.add_argument("--voxel", type=float, default=0.04, help="3D 점 간격(m)")
     ap.add_argument("--show", action="store_true", help="Open3D 창으로도 띄우기")
     return ap
+
+
+def save_trajectory(path, poses):
+    np.savetxt(path, poses, delimiter=",", header="scan,t_s,x_m,y_m,yaw_deg,score,height_m",
+               comments="", fmt=["%d", "%.3f", "%.4f", "%.4f", "%.2f", "%.3f", "%.3f"])
+
+
+def segment_nav(names, parts, index):
+    links = []
+    for i, (_, rows) in enumerate(parts):
+        label = f"{i+1}구간 {rows[0, 1]:.1f}~{rows[-1, 1]:.1f}초"
+        url = quote(os.path.basename(names[i]) + "_3d.html")
+        links.append(f"<strong>{label}</strong>" if i == index else f'<a href="{url}">{label}</a>')
+    return "<nav>부분 결과 · 구간마다 출발점이 달라요. " + " · ".join(links) + "</nav>"
 
 
 def main(argv=None):
@@ -286,18 +312,45 @@ def main(argv=None):
               f" 실제는 {r_down:.1f}m — 값이나 --down 방향을 확인하세요")
 
     stem = os.path.splitext(a.file)[0]
+    nav = partial = route_summary = ""
+    path_offset = 0
     if single:
         try:
-            P, poses = single3d.track(scans, a, a.motion, None)
+            parts = single3d.track_sections(scans, a, a.motion, None)
         except ValueError as exc:
             sys.exit(f"한 번 걷기 경로 추정 중단 · {exc}")
+        # 안 맞는 두 지도를 한 좌표계에 포개지 않는다. 추적에 성공한 바퀴가 가장 많은 구간을 먼저 연다.
+        primary = max(range(len(parts)), key=lambda i: np.count_nonzero(parts[i][1][:, 5]))
+        P, poses = parts[primary]
+        if len(poses) != len(scans):
+            path_offset = int(poses[0, 0])
+            names = [stem + ("_single" if i == primary else f"_part{i+1:02d}") for i in range(len(parts))]
+            nav = segment_nav(names, parts, primary)
+            partial = (f"부분 결과 · {len(parts)}개 구간 중 {poses[0, 1]:.1f}~{poses[-1, 1]:.1f}초만 표시해요. "
+                       "연결을 확인할 수 없는 구간은 합치지 않았어요. ")
+            print("  ⚠ " + partial + "[3D 뷰어 열기]에서 구간을 확인하세요.")
+            for i, (points, rows) in enumerate(parts):
+                if i == primary:
+                    continue
+                save_trajectory(names[i] + "_traj.csv", rows)
+                write_ply(names[i] + "_3d.ply", points)
+                write_viewer(names[i] + "_3d.html", points, visible_path(rows), None,
+                             title=f"부분 결과 · {i+1}구간", desc="이 구간의 첫 위치가 원점이에요.",
+                             note="다른 구간과 위치를 맞추지 않았어요.", nav=segment_nav(names, parts, i))
+                print(f"  별도 구간 저장 · {names[i]}_3d.html")
+            scans = scans[path_offset:path_offset + len(poses)]
+            angles = angles[path_offset:path_offset + len(poses)]
         traj = stem + "_single_traj.csv"
-        np.savetxt(traj, poses, delimiter=",", header="scan,t_s,x_m,y_m,yaw_deg,score,height_m",
-                   comments="", fmt=["%d", "%.3f", "%.4f", "%.4f", "%.2f", "%.3f", "%.3f"])
-        lost = np.sum(poses[:, 5] == 0)
-        print(f"한 번 걷기 · 경로 {traj} · 시작-끝 거리 {np.linalg.norm(poses[-1, 2:4]):.2f} m")
-        if lost:
-            print(f"  ⚠ 추적 실패 {lost}/{len(scans)}바퀴는 점을 쌓지 않았어요.")
+        save_trajectory(traj, poses)
+        seen = poses[poses[:, 5] > 0]
+        distances = np.linalg.norm(seen[:, 2:4] - seen[0, 2:4], axis=1)
+        gap = distances[-1]
+        route_summary = (f"추정 경로 · 출발점에서 최대 {distances.max():.2f} m · "
+                         f"시작과 끝 사이 {gap:.2f} m")
+        print(route_summary)
+        print(f"한 번 걷기 · 경로 {traj} · 시작-끝 거리 {gap:.2f} m")
+        if len(seen) < len(poses):
+            print(f"  ⚠ 추적 실패 {len(poses)-len(seen)}/{len(poses)}바퀴는 점을 쌓지 않았어요.")
     else:
         P = build_cloud(scans, poses, a, tilt_of)
     print(f"3D 점 {len(P):,}개 | 높이 {np.percentile(P[:, 2], 2):.2f} ~ {np.percentile(P[:, 2], 98):.2f} m")
@@ -314,9 +367,9 @@ def main(argv=None):
         print(f"2D 바닥 지도 · {os.path.basename(a.map)} · {hint}")
     write_ply(base + ".ply", P)
     write_png(base + ".png", P, poses, f"{name} | height {a.height} m, tilt {tilt_mid:.0f}° | poses: {'single pass' if single else src}", floor)
-    write_viewer(base + ".html", P, poses[:, 2:4], map_xy,
-                 title=f"{name} 3D 스캔",
-                 desc=f"높이 {a.height}m에서 {tilt_txt}로 숙여 찍은 단면을 {src}에 맞춰 쌓았어요. 색은 높이예요.",
+    write_viewer(base + ".html", P, visible_path(poses), map_xy,
+                 title=f"{name} 3D 스캔", nav=nav,
+                 desc=partial + (route_summary + " · " if single else "") + f"높이 {a.height}m에서 {tilt_txt}로 숙여 찍은 단면을 {src}에 맞춰 쌓았어요. 색은 높이예요.",
                  floor_pose=floor_pose,
                  note=(info + "\"위에서 자르기\"를 내리면 천장이 사라지고 안쪽이 보여요. "
                        + ("위치를 다른 녹화에서 시간 비율로 빌려 와서 벽이 조금 번져 보일 수 있어요."
@@ -334,6 +387,7 @@ def main(argv=None):
                 raise ValueError("바닥에서 고정 기울기를 추정하지 못했어요.")
             if single:
                 p0, path0 = single3d.track(scans, a, None, np.radians(fixed))
+                path0[:, 0] += path_offset
             else:
                 raw = copy.copy(a)
                 raw.motion = None
@@ -344,9 +398,9 @@ def main(argv=None):
         spread = np.degrees(np.percentile(angles, [5, 95]))
         delta = map_compare.difference(path0, poses) if single and "error" not in left else ""
         label = f"고정 기울기 {fixed:.1f}°" if np.isfinite(fixed) and 0 < fixed < 90 else "각도 추정 실패"
-        note = (f"왼쪽은 {label}, 오른쪽은 폰으로 측정한 기울기 "
+        note = partial + (f"왼쪽은 {label}, 오른쪽은 폰으로 측정한 기울기 "
                 f"{spread[0]:.1f}~{spread[1]:.1f}°(가운데 90%)를 사용했어요. "
-                + ("한 번의 녹화로 각 경로를 독립적으로 추정했어요." if single else
+                + ("같은 바닥 제외 범위로 각 경로를 추정했어요. 일치율은 벽 점이 겹치는 비율이에요. 이동 거리의 정확도를 뜻하지 않아요." if single else
                    "두 결과에 같은 외부 경로를 사용해 기울기 보정만 비교해요."))
         if a.auto_height:
             note += f" 두 결과 모두 폰과 라이다로 추정한 높이 {a.height} m를 사용해요."

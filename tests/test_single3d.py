@@ -72,6 +72,40 @@ class SingleTest(unittest.TestCase):
             self.assertNotEqual(left["points"], right["points"])
             self.assertIn("평균 위치 차이", right["delta"])
 
+    def test_recover_and_split(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            walk, phone = simulate(root)
+            args = [str(walk), "--imu", str(phone), "--imu-start", "0", "--height", "1.5"]
+            a = tilt3d.build_parser().parse_args(args)
+            scans = tilt3d.load_walk(walk)
+            motion = tilt3d.imu.load(a, 10, tilted=True)
+            # 16바퀴를 비워도 모서리를 다시 찾는다. 빠진 점과 경로는 억지로 채우지 않는다.
+            missing = [(t, th, np.zeros_like(r) if 21 <= i < 37 else r)
+                       for i, (t, th, r) in enumerate(scans)]
+            cloud, rows = single3d.track(missing, a, motion, None)
+            np.testing.assert_equal(np.flatnonzero(rows[:, 5] == 0), np.arange(21, 37))
+            self.assertLess(abs(rows[-1, 2] - state(rows[-1, 1])[0]), 0.10)
+            self.assertTrue(np.isnan(tilt3d.visible_path(rows)[21:37]).all())
+            self.assertEqual(map_compare.panel(cloud, rows)["breaks"], [21])
+            # 더 길게 끊기면 독립된 두 파일로 보관하고 원래의 바퀴 번호를 유지한다.
+            with walk.open(encoding="utf-8") as f:
+                raw = list(csv.reader(f))
+            for line in raw[1:]:
+                if 21 <= int(line[0]) < 43:
+                    line[3] = "0"
+            with walk.open("w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerows(raw)
+            tilt3d.main(args + ["--compare"])
+            for name, begin, end, other in (("single", 0, 20, "part02"), ("part02", 43, 59, "single")):
+                page = (root / f"room_{name}_3d.html").read_text(encoding="utf-8")
+                self.assertIn(f"room_{other}_3d.html", page)
+                self.assertTrue((root / f"room_{name}_3d.ply").is_file())
+                path = np.loadtxt(root / f"room_{name}_traj.csv", delimiter=",", skiprows=1)
+                np.testing.assert_equal(path[:, 0], np.arange(begin, end + 1))
+                np.testing.assert_equal(path[0, 2:4], 0)
+            self.assertIn("부분 결과", (root / "room_single_3d_compare.html").read_text(encoding="utf-8"))
+
     def test_matching_scans_only(self):
         a = np.array([[2, 1, 2, 3, 0, 1], [3, 2, 50, 50, 0, 0], [4, 3, 1, 2, 0, 1]])
         b = np.array([[3, 2, 0, 0, 0, 1], [2, 1, 2.03, 3.04, 0, 1]])

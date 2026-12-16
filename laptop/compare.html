@@ -39,7 +39,7 @@ const layers=[left,right].map((obj,i)=>{
  for(const text of obj.stats){const e=document.createElement('span');e.textContent=text;document.querySelectorAll('.stats')[i].append(e)}
  const p=decode(obj.points),path=decode(obj.path)
  for(const [arr,n] of [[p,dim],[path,2]])for(let j=0;j<arr.length;j++){let k=j%n;lo[k]=Math.min(lo[k],arr[j]);hi[k]=Math.max(hi[k],arr[j])}
- return {p,path}
+ return {p,path,breaks:new Set(obj.breaks)}
 })
 const mid=hi.map((v,i)=>(v+lo[i])/2), span=Math.max(1,...hi.map((v,i)=>v-lo[i]))
 cut.max=Math.ceil(hi[2]*20)/20
@@ -69,7 +69,11 @@ function draw(){
   g.globalAlpha=1
   if($('#route').checked){
    g.beginPath();g.lineWidth=2;g.strokeStyle='#ff9655'
-   for(let j=0;j<path.length;j+=2)g.lineTo(...proj(path[j],path[j+1],0))
+   for(let j=0;j<path.length;j+=2){
+    const uv=proj(path[j],path[j+1],0)
+    if(j===0||layer.breaks.has(j/2))g.moveTo(...uv)
+    else g.lineTo(...uv)
+   }
    g.stroke()
    for(const j of [0,path.length-2]){g.beginPath();g.arc(...proj(path[j],path[j+1],0),j?4:6,0,7);g.fillStyle=j?'#ff5454':'#43ed90';g.fill()}
   }

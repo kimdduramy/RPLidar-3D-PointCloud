@@ -122,6 +122,34 @@ def calibration(t, rate, at=None, acc=None):
     return bias, v, begin
 
 
+def still_bias(rows, start, end):
+    """3D용 자이로 기준값만 찾는다. 태블릿을 내려놓은 자세는 스캔 각도에 사용하지 않는다."""
+    gyro, accel = (np.asarray(rows[k]) for k in ("gyro", "accel"))
+    if len(gyro) < 50 or len(accel) < 50:
+        return None
+    # 같은 파일 안에서 녹화에 가까운 정지 구간을 우선한다.
+    low = max(start - 60, gyro[0, 0], accel[0, 0])
+    high = min(start + end + 60, gyro[-1, 0], accel[-1, 0])
+    times = np.arange(low, high - 3, 1)
+    for t in sorted(times, key=lambda t: abs(t + 1.5 - start)):
+        blocks = []
+        for data in (gyro, accel):
+            i, j = np.searchsorted(data[:, 0], [t, t + 3])
+            block = data[i:j]
+            if len(block) < 50 or np.ptp(block[:, 0]) < 2.8 or np.max(np.diff(block[:, 0])) > GAP:
+                break
+            blocks.append(block[:, 1:])
+        if len(blocks) < 2:
+            continue
+        g, a = blocks
+        drift = g.mean(axis=0)
+        if (np.linalg.norm(drift) < 0.01 and g.std(axis=0).max() < 0.007
+                and a.std(axis=0).max() < 0.10 and 9.3 < np.linalg.norm(a.mean(axis=0)) < 10.3):
+            print(f"3D 자이로 기준 보정 · 기기가 멈춰 있던 폰 시각 {t:.1f}~{t+3:.1f}초 사용")
+            return drift
+    return None
+
+
 def gravity(t, rate, at, acc, initial, begin):
     """선택한 구간에서 위쪽을 정하고 이전과 이후의 자세를 각각 복원한다."""
     up = np.empty_like(rate)
@@ -201,6 +229,10 @@ class Motion:
         if tilted or rows["accel"]:
             at, acc = series(rows["accel"], start, end, "가속도")
         bias, initial, begin = calibration(t, rate, at, acc)
+        if tilted and np.linalg.norm(bias) > 0.015:
+            stable = still_bias(rows, start, end)
+            if stable is not None:
+                bias = stable
         rate -= bias
         self.t = t
         if acc is not None:
@@ -220,6 +252,8 @@ class Motion:
         self.yaw = cumulative_trapezoid(omega, t, initial=0)
 
     def _prepare_tracking(self, rate, at, acc):
+        # 걷는 동안 중력 외의 가속도가 잦으면 바닥점의 높이도 흔들릴 수 있다.
+        self.shaking = np.std(np.linalg.norm(acc, axis=1)) > 0.15
         # 폰 앞·왼쪽·위 축에서의 각속도와 가속도를 수평면 기준으로 변환한다.
         sr, cr = np.sin(self.roll), np.cos(self.roll)
         sp, cp = np.sin(self.pitch), np.cos(self.pitch)

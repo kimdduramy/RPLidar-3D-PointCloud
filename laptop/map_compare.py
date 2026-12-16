@@ -16,12 +16,22 @@ def panel(points, poses, tracking=True, threshold=0.35):
     if len(points) > 75000:
         points = points[np.random.default_rng(0).choice(len(points), 75000, replace=False)]
     path = poses[:, 2:4]
+    breaks = []
+    if tracking and points.shape[1] == 3:
+        valid = np.flatnonzero(poses[:, 5] >= threshold)
+        if not len(valid):
+            return {"error": "위치를 추적한 바퀴가 없어요."}
+        path = path[valid]
+        breaks = (np.flatnonzero(np.diff(valid) > 1) + 1).tolist()
     gap = np.linalg.norm(path[-1] - path[0])
     stats = [f"시작·끝 거리 {gap:.2f} m"]
+    if tracking and points.shape[1] == 3:
+        reach = np.linalg.norm(path - path[0], axis=1).max()
+        stats.append(f"출발점에서 최대 {reach:.2f} m")
     if tracking:
         scores = poses[:, 5]
         stats += [f"평균 일치율 {scores.mean():.1%}", f"추적 실패 {np.sum(scores < threshold)}/{len(scores)}"]
-    return {"points": encode(points), "path": encode(path), "stats": stats}
+    return {"points": encode(points), "path": encode(path), "breaks": breaks, "stats": stats}
 
 
 def difference(before, after, threshold=0.35):
