@@ -106,6 +106,54 @@ class SingleTest(unittest.TestCase):
                 np.testing.assert_equal(path[0, 2:4], 0)
             self.assertIn("부분 결과", (root / "room_single_3d_compare.html").read_text(encoding="utf-8"))
 
+    def test_ceiling_needs_repeated_views(self):
+        class Motion:
+            def attitude(self, t):
+                return np.radians(27 + np.sin(t) * 5), 0
+
+            def heading(self, t):
+                return 0
+
+        args = tilt3d.build_parser().parse_args(["test", "--height", "0.9", "--down", "180"])
+        motion = Motion()
+        th = np.arange(360)
+        scans = []
+        for t in np.arange(0, 6, 0.15):
+            bt = t - (0.15 if t else 0) * (1 - th / 360)
+            dz = np.cos(np.radians(th)) * np.sin(motion.attitude(bt)[0])
+            scans.append((t, th, 1700 / np.maximum(dz, 0.01)))
+        self.assertEqual(floor3d.estimate_ceiling(scans, args, motion), (2.6, len(scans)))
+        self.assertIsNone(floor3d.estimate_ceiling(scans[:5], args, motion))
+        # 1.5초 부근만 보면 기울기가 거의 같아서 천장인지 확신할 수 없다.
+        self.assertIsNone(floor3d.estimate_ceiling(scans[6:16], args, motion))
+        mixed = [(t, a, d * (1.3 if i % 2 else 1)) for i, (t, a, d) in enumerate(scans)]
+        self.assertIsNone(floor3d.estimate_ceiling(mixed, args, motion))
+
+    def test_retry_checks_old_boundary(self):
+        from unittest.mock import patch
+
+        args = tilt3d.build_parser().parse_args(["test", "--height", "0.9"])
+        args.motion = object()
+        rows = np.zeros((40, 7))
+        rows[:, 0], rows[:, 5] = np.arange(40), 0.9
+        parts = [(None, rows[:20].copy()), (None, rows[20:].copy())]
+        parts[0][1][4, 5] = 0
+        new = [(None, rows)]
+        with (
+            patch.object(tilt3d.floor3d, "estimate_ceiling", return_value=(2.6, 30)),
+            patch.object(tilt3d.single3d, "track_sections", return_value=new),
+        ):
+            out, used, note = tilt3d.retry_upper_walls(range(40), args, parts)
+            self.assertIs(out, new)
+            self.assertEqual(used.ceiling, 2.6)
+            self.assertIsNone(args.ceiling)
+            self.assertIn("높은 벽", note)
+            rows[20, 5] = 0
+            self.assertIs(tilt3d.retry_upper_walls(range(40), args, parts)[0], parts)
+            rows[20, 5] = 0.9
+            args.ceiling = 2.4
+            self.assertIs(tilt3d.retry_upper_walls(range(40), args, parts)[0], parts)
+
     def test_matching_scans_only(self):
         a = np.array([[2, 1, 2, 3, 0, 1], [3, 2, 50, 50, 0, 0], [4, 3, 1, 2, 0, 1]])
         b = np.array([[3, 2, 0, 0, 0, 1], [2, 1, 2.03, 3.04, 0, 1]])
