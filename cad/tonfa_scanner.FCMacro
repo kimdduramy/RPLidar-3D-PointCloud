@@ -67,6 +67,8 @@ M4_HOLE = 4.4          # M4 볼트 구멍
 M4_NUT = 7.3           # M4 너트 맞변 거리 (육각 홈)
 M4_NUT_T = 3.5         # M4 너트 홈 깊이
 M5_HOLE = 5.4          # 경첩 축 M5 볼트 구멍
+M5_HEAD_D = 9.2        # M5 볼트 머리 자리 지름 (육각 렌치 볼트 머리 8.5)
+M5_HEAD_H = 5.5        # 머리 자리 깊이 (머리 높이 5) — 머리가 옆날개 안쪽 면보다 안 튀어나오게
 M25_HOLE = 2.8         # 라이다·IMU 고정용 M2.5 구멍
 
 # 라이다 (RPLIDAR A1) — 스캔 중심 기준
@@ -88,7 +90,7 @@ IMU_HOLES = [(-10.0, -32.0), (10.0, -32.0)]   # 보드 고정 구멍 (실측 필
 # 경첩
 AXLE_TO_SCAN = 30.0    # 경첩 축 → 라이다 스캔 중심 (위쪽). config.yaml의 lidar_height_mm
 PLATE_T = 4.0          # 틸트 판 두께
-ARM_T = 5.0            # 틸트 판 옆날개 두께
+ARM_T = 7.0            # 틸트 판 옆날개 두께 (볼트 머리가 들어갈 만큼)
 UPRIGHT_T = 6.0        # 경첩 기둥 두께
 GAP = 1.0              # 옆날개와 기둥 사이 틈
 INDEX_R = 19.0         # 경첩 축 → 각도 고정 구멍 거리
@@ -260,9 +262,15 @@ def make_cradle():
         top = cyl(12, ARM_T, V(x0, 0, Z_AXLE + INDEX_R), V(1, 0, 0))
         s = s.fuse([arm, top])
     s = s.common(box(-ARM_OUT - 1, ARM_OUT + 1, PLATE_Y0 - 1, PLATE_Y1 + 1, pb - 1, Z_AXLE + ARM_TOP))
-    # 경첩 축 M5, 각도 고정 핀 M4 (+X 옆날개)
-    s = s.cut(cyl(M5_HOLE / 2, 2 * ARM_OUT + 2, V(-ARM_OUT - 1, 0, Z_AXLE), V(1, 0, 0)))
-    s = s.cut(cyl(M4_HOLE / 2, ARM_T + 2, V(ARM_IN - 1, 0, Z_AXLE + INDEX_R), V(1, 0, 0)))
+    # 경첩 축: 양쪽에 짧은 M5 볼트 하나씩.
+    # 머리는 옆날개 안쪽 면에 파묻고 (라이다와 안 부딪치게), 너트는 기둥 바깥에서 조인다.
+    for side in (-1, 1):
+        x_in = side * ARM_IN                       # 옆날개 안쪽 면
+        d = V(side, 0, 0)                          # 바깥 방향
+        s = s.cut(cyl(M5_HOLE / 2, ARM_T + 2, V(x_in - side, 0, Z_AXLE), d))
+        s = s.cut(cyl(M5_HEAD_D / 2, M5_HEAD_H + 1, V(x_in - side, 0, Z_AXLE), d))
+    # 각도 고정 핀 M4 (+X 옆날개): 바깥에서 막힌 구멍 — 핀 끝이 라이다 쪽으로 안 나오게
+    s = s.cut(cyl(M4_HOLE / 2, ARM_T - 1.5 + 1, V(ARM_IN + 1.5, 0, Z_AXLE + INDEX_R), V(1, 0, 0)))
     # 라이다, IMU 고정 구멍
     for x, y in LIDAR_HOLES + IMU_HOLES:
         s = s.cut(cyl(M25_HOLE / 2, PLATE_T + 2, V(x, y, pb - 1), V(0, 0, 1)))
@@ -293,14 +301,23 @@ def make_reference():
     imu = box(-IMU_W / 2, IMU_W / 2, IMU_Y - IMU_L / 2, IMU_Y + IMU_L / 2, pb - 4, pb - 2.4)
     y_pad = Y_BALL - BALL_D / 2 - STEM_L - PAD_T
     foam_pad = box(-PAD_W / 2 - 1, PAD_W / 2 + 1, y_pad - 4, y_pad, -PAD_H / 2 - 1, PAD_H / 2 + 1)
-    axle = cyl(2.5, 2 * UP_OUT + 16, V(-UP_OUT - 8, 0, Z_AXLE), V(1, 0, 0))
+    # 경첩 축 M5×20 볼트 2개 + 나일론 너트 (머리는 옆날개 속, 너트는 기둥 바깥)
+    axle = None
+    for side in (-1, 1):
+        d = V(side, 0, 0)
+        x_head = side * (ARM_IN + M5_HEAD_H - 5.0)
+        x_shank = side * (ARM_IN + M5_HEAD_H)
+        b = cyl(4.25, 5.0, V(x_head, 0, Z_AXLE), d).fuse(cyl(2.5, 20.0, V(x_shank, 0, Z_AXLE), d))
+        nut = hex_prism(8.0, 5.0, V(side * UP_OUT, 0, Z_AXLE), d)
+        part = b.fuse(nut)
+        axle = part if axle is None else axle.fuse(part)
     ref = [("Pipe", "긴 막대: 알루미늄 파이프 (구매)", pipe, (0.62, 0.64, 0.68)),
            ("BellyGrip", "배 높이 폼 그립 (구매)", foam, (0.2, 0.2, 0.22)),
            ("RubberCap", "막대 끝 고무 캡 (구매)", cap, (0.1, 0.1, 0.1)),
            ("Lidar", "RPLIDAR A1 (보유)", tilted(body.fuse(head)), (0.17, 0.18, 0.2)),
            ("IMU", "BNO085 IMU 보드 (구매)", tilted(imu), (0.48, 0.25, 0.69)),
            ("PadFoam", "가슴 판 EVA 폼 4mm (구매)", foam_pad, (0.85, 0.85, 0.8)),
-           ("AxleBolt", "경첩 축 M5 볼트 (구매)", axle, (0.75, 0.75, 0.75))]
+           ("AxleBolt", "경첩 축 M5×20 볼트 2개 + 나일론 너트 (구매)", axle, (0.75, 0.75, 0.75))]
     if COUNTERWEIGHT:
         cw = cyl(17, 45, V(0, 0, z_bot + 5), V(0, 0, 1))
         ref.append(("Counterweight", "평형추 150g (선택)", cw, (0.5, 0.5, 0.5)))
@@ -359,6 +376,13 @@ def main():
         warn("경고: 옆날개나 원판이 스캔 평면 가까이 올라와 빔을 가릴 수 있어요. AXLE_TO_SCAN을 키우세요.\n")
     if TILT % INDEX_STEP:
         warn("경고: TILT(%d°)가 %d°의 배수가 아니라 고정 구멍이 맞지 않아요.\n" % (TILT, INDEX_STEP))
+    # 볼트 길이 안내 (나일론 너트 두께 M4 5mm, M5 5mm 기준)
+    m4_min = 2 * R_SLEEVE - M4_NUT_T + 5 + 1
+    m5_min = (ARM_T - M5_HEAD_H) + GAP + UPRIGHT_T + 5 + 1
+    m5_max = m5_min + 8
+    pin = UPRIGHT_T + GAP + ARM_T - 1.5
+    say("볼트 길이: 막대 관통 M4 ≥ %.0f mm, 경첩 축 M5 %.0f~%.0f mm (2개), 각도 핀 M4 ≤ %.0f mm\n"
+        % (m4_min, m5_min, m5_max, pin))
     say("※ LIDAR_HOLES, IMU_HOLES, PIPE_D는 실측해서 고친 뒤 인쇄하세요.\n")
 
     if EXPORT_STL:
