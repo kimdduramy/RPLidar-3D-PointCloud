@@ -1,5 +1,6 @@
 """기울인 한 번의 측정만으로 경로를 찾는지 알려진 방에서 확인한다."""
 
+import base64
 import csv
 import json
 import tempfile
@@ -67,6 +68,14 @@ class SingleTest(unittest.TestCase):
             self.assertLess(err.mean(), 0.10)
             self.assertLess(np.abs(rows[:, 4] - np.degrees(yaw)).mean(), 2)
             self.assertTrue((root / "room_single_3d.ply").exists())
+            viewer = (root / "room_single_3d.html").read_text(encoding="utf-8")
+            self.assertNotIn("{{", viewer)
+            # 시간 막대: 점마다 측정 시각이 시간순으로 들어가고 바퀴별 위치도 들어간다.
+            stamps = np.frombuffer(base64.b64decode(viewer.split('const TIMES="', 1)[1].split('"', 1)[0]), np.uint16)
+            self.assertGreater(len(stamps), 100)
+            self.assertTrue(np.all(np.diff(stamps.astype(int)) >= 0))
+            self.assertAlmostEqual(stamps[-1] / 10, rows[-1, 1], delta=0.15)
+            self.assertNotIn('const TRACK=""', viewer)
             data = (root / "room_single_3d_compare.html").read_text(encoding="utf-8")
             (_, left, right, _), _ = json.JSONDecoder().raw_decode(data.split("dim,left,right,note]=", 1)[1])
             self.assertNotEqual(left["points"], right["points"])

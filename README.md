@@ -37,7 +37,8 @@ rpi/pi_agent.py        [파이] 조종 프로그램: GUI 버튼으로 녹화 시
 rpi/install_agent.sh   [파이] 조종 프로그램을 자동 실행으로 설치 (처음 한 번, GUI의 [파이 처음 설정]이 실행해 줌)
 laptop/live2d.py       [노트북] 실시간 2D 지도: 파이에서 받거나 녹화를 재생 → 웹페이지(live_view.html)
 laptop/slam2d.py       [노트북] ① 녹화 파일 → 2D 지도 + 경로
-laptop/tilt3d.py       [노트북] 기울인 녹화 + 폰 센서 또는 기존 2D 경로 → 3D (HTML 뷰어, PLY, PNG)
+laptop/tilt3d.py       [노트북] 기울인 녹화 + 폰 센서 또는 기존 2D 경로 → 3D (HTML 뷰어, PLY, PNG). 뷰어의 시간 막대로 쌓이는 순서 재생
+laptop/auto_view.py    [노트북] 녹화가 끝나면 2D·3D 미리보기(walkNN_view.png/.html)를 만들어 깃허브에 원본과 함께 올림
 laptop/single3d.py     [노트북] 기울인 녹화 한 개와 폰 센서로 걸은 경로 추정
 laptop/map_compare.py  [노트북] 같은 녹화의 보정 전후를 한 화면에서 비교 (compare.html 사용)
 laptop/quality.py      [노트북] AI 품질 검사 (2단계): 바퀴마다 규칙과 AI(IsolationForest)로 이상치를 찾고 비교

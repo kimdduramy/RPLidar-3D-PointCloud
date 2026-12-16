@@ -485,6 +485,7 @@ class App:
 
         self.gh_auto = tk.BooleanVar(value=bool(self.settings.get("github_auto", True)))
         self.gh_results = tk.BooleanVar(value=bool(self.settings.get("github_results", False)))
+        self.gh_visual = tk.BooleanVar(value=bool(self.settings.get("github_visual", True)))
         self.gh_busy = self.gh_again = False
         self.gh_live_path = None
         self.gh_cancel = threading.Event()
@@ -1771,6 +1772,8 @@ class App:
                   foreground="#a04000").pack(anchor="w")
         ttk.Checkbutton(choices, text="녹화 원본과 연결된 폰 기록 자동 올리기", variable=self.gh_auto,
                         command=self._gh_changed).pack(anchor="w")
+        ttk.Checkbutton(choices, text="녹화가 끝나면 2D·3D 미리보기(그림·3D 뷰어)를 만들어 원본과 함께 올리기",
+                        variable=self.gh_visual, command=self._gh_changed).pack(anchor="w")
         ttk.Checkbutton(choices, text="2D·3D 결과와 실시간 예비 녹화도 함께 올리기", variable=self.gh_results,
                         command=self._gh_changed).pack(anchor="w")
         ttk.Label(s7, text="토큰").grid(row=1, column=0, sticky="w", pady=(6, 0))
@@ -1992,6 +1995,8 @@ class App:
             return
         self.pi_busy = True
         self.pi_state.configure(text=f"{name} 노트북으로 가져오는 중…", foreground="#b05000")
+        # 방금 끝낸 녹화만 그때 고른 지도 종류로 미리보기를 만든다. 예전 파일 가져오기는 종류를 알 수 없다.
+        view = (self.live_kind.get(), 180 if self.live_down180.get() else 0) if pairing is not None else None
 
         def work():
             import time
@@ -2024,9 +2029,30 @@ class App:
                     self.log(f"[스마트폰] 자동 시간 연결 실패 · {e}", "warn")
             self._pi_downloaded(res)
             if not isinstance(res, Exception) and not res[1]:
-                self.gh_upload(res[0])
+                self._upload_with_view(res[0], view)
             if after and not isinstance(res, Exception):
                 after()
+        self._bg(work, done)
+
+    def _upload_with_view(self, path, view):
+        """미리보기를 먼저 만들고 녹화와 같은 커밋으로 올린다. 실패해도 원본은 올린다."""
+        if view is None or not (self.gh_auto.get() and self.gh_visual.get() and github_upload.load_token()):
+            self.gh_upload(path)
+            return
+        kind, down = view
+        self.log(f"[미리보기] {os.path.basename(path)} {kind.upper()} 그림 만드는 중… (끝나면 원본과 함께 올려요)")
+
+        def work():
+            import auto_view
+            return auto_view.make(path, kind, down)
+
+        def done(res):
+            if isinstance(res, Exception):
+                self.log(f"[미리보기] 오류 · {res} · 원본만 올려요", "warn")
+            else:
+                ok, msg = res
+                self.log(f"[미리보기] {msg}" + ("" if ok else " · 원본만 올려요"), "ok" if ok else "warn")
+            self.gh_upload(path)
         self._bg(work, done)
 
     # ---------------- 깃허브 자동 기록 (laptop/github_upload.py)
@@ -3144,6 +3170,7 @@ class App:
         s["geometry"] = self.root.geometry()
         s["github_auto"] = self.gh_auto.get()
         s["github_results"] = self.gh_results.get()
+        s["github_visual"] = self.gh_visual.get()
         s["live"] = {"mode": self.live_mode.get(), "name": self.live_name.get(), "file": self.live_file.get(),
                      "speed": self.live_speed.get(), "loop": self.live_loop.get(),
                      "pi_host": self.pi_host.get(), "pi_user": self.pi_user.get(),

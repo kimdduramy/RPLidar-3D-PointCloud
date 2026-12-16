@@ -219,6 +219,7 @@ def _section(scans, args, motion, fixed):
     tracker = Track3D(args, motion, fixed)
     rows = []
     clouds = []
+    stamps = []
     for scan in scans:
         out = tracker.step(scan)
         if out is None:
@@ -229,22 +230,25 @@ def _section(scans, args, motion, fixed):
         rows.append(row)
         if cloud is not None:
             clouds.append(cloud)
+            stamps.append(np.full(len(cloud), row[1]))  # 3D 뷰어 시간 막대용: 이 점을 잰 바퀴의 시각
     poses = np.array(rows)
     if not clouds:
-        return None, poses
+        return None, poses, None
     if tracker.weak > len(rows) * 0.2:
         print("  ⚠ 평행한 벽이 많아 벽을 따라 이동한 거리는 부정확할 수 있어요.")
     points = np.vstack(clouds)
     _, idx = np.unique(np.floor(points / args.voxel).astype(np.int64), axis=0, return_index=True)
-    return points[np.sort(idx)], poses
+    idx = np.sort(idx)
+    return points[idx], poses, np.concatenate(stamps)[idx]
 
 
-def track_sections(scans, args, motion, fixed):
-    """연결 근거가 없는 구간은 원래 시각과 바퀴 번호를 유지하되 서로 다른 지도로 만든다."""
+def track_sections(scans, args, motion, fixed, times=False):
+    """연결 근거가 없는 구간은 원래 시각과 바퀴 번호를 유지하되 서로 다른 지도로 만든다.
+    times=True면 (점, 경로, 점마다 측정 시각)을, 아니면 (점, 경로)를 구간마다 돌려준다."""
     parts = []
     start = 0
     while start < len(scans):
-        cloud, rows = _section(scans[start:], args, motion, fixed)
+        cloud, rows, stamps = _section(scans[start:], args, motion, fixed)
         if cloud is None:
             break
         restarted = start > 0
@@ -255,7 +259,7 @@ def track_sections(scans, args, motion, fixed):
             continue
         first = valid[0] if restarted or rows[valid[0], 1] - rows[0, 1] > 1.5 else 0
         end = valid[-1] + 1 if rows[-1, 1] - rows[valid[-1], 1] > 1.5 else len(rows)
-        parts.append((cloud, rows[first:end]))
+        parts.append((cloud, rows[first:end], stamps) if times else (cloud, rows[first:end]))
     if not parts:
         raise ValueError("벽 점이 부족해요. 바닥만 보이지 않도록 기울기를 줄이고 벽 모서리 가까이에서 측정하세요.")
     return parts

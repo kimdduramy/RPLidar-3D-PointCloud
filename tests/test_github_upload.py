@@ -155,6 +155,18 @@ class UploadTest(unittest.TestCase):
         self.assertTrue(any(p.endswith(".csv") for p in names), names)
         self.assertEqual(self.fake.blobs[files[f"{folder}/walk20.csv"]].count(b"\n"), 61)
 
+    def test_preview_goes_with_recording(self):
+        stem = self.walk[:-4]
+        for ext in ("_view.png", "_view.html"):
+            with open(stem + ext, "w") as f:
+                f.write("preview")
+        files, phone = gu.recording_files(self.walk)
+        self.assertTrue(phone)
+        self.assertEqual([os.path.basename(f) for f in files[-2:]], ["walk20_view.png", "walk20_view.html"])
+        folder = gu.upload_recording(self.walk, "good", self.log.append)
+        for name in ("walk20.csv", "walk20_view.png", "walk20_view.html"):
+            self.assertIn(f"{folder}/{name}", self.fake.files(gu.BRANCH))
+
     def test_queue_when_offline_or_bad_token(self):
         done, left = gu.upload_with_queue(self.walk, "bad", self.log.append)
         self.assertEqual((done, left), (0, 1))

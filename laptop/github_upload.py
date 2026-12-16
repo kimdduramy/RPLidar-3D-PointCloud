@@ -7,7 +7,8 @@
 
 - 올리는 곳: 저장소의 `recordings` 브랜치, `recordings/auto/날짜/` 폴더. main에는 올리지 않아요
   (코드는 PR로만 합치는 약속). 필요하면 나중에 PR로 main에 합쳐요.
-- 같이 올리는 것: walkNN.csv, walkNN.imu.json(폰 시간 연결), 그 폰 기록 CSV.
+- 같이 올리는 것: walkNN.csv, walkNN.imu.json(폰 시간 연결), 그 폰 기록 CSV,
+  자동 미리보기 walkNN_view.png·walkNN_view.html(있으면, laptop/auto_view.py가 만듦).
   그리고 `recordings/auto/목록.csv`에 한 줄 (날짜, 이름, 바퀴 수, 길이, 폰 여부).
 - 한 녹화 = 커밋 하나. 이름과 내용이 같으면 건너뛰고, 내용이 다르면 이름에 내용 식별값을 붙인 폴더에 따로 올려요.
 - 토큰은 저장소 맨 위 `github_token.txt`에 저장 (깃허브에는 안 올라감, .gitignore).
@@ -146,7 +147,14 @@ def recording_files(walk_path):
             phone = Path(ROOT) / "data" / "phone" / name
             if phone.is_file() and phone.resolve() == Path(ROOT).resolve() / "data" / "phone" / name:
                 files.append(str(phone))
-    return files, len(files) == 3
+    has_phone = len(files) == 3
+    # 녹화 직후 자동으로 만든 미리보기 그림과 3D 뷰어도 같은 커밋에 넣는다.
+    stem = str(walk_path.with_suffix(""))
+    for suffix in ("_view.png", "_view.html"):
+        view = Path(stem + suffix)
+        if view.is_file() and not view.is_symlink():
+            files.append(str(view))
+    return files, has_phone
 
 
 def summary(walk_path):

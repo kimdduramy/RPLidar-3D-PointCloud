@@ -90,11 +90,12 @@ def floor_distance(scans, down, min_r, half=40):
 
 
 # ---------------------------------------------------------------- 3D 만들기
-def build_cloud(scans, poses, a, tilt_of):
+def build_cloud(scans, poses, a, tilt_of, with_times=False):
     tp, px, py = poses[:, 1], poses[:, 2], poses[:, 3]
     pyaw = np.unwrap(np.radians(poses[:, 4]))
     t0, t1 = scans[0][0], scans[-1][0]
     out = []
+    stamps = []
     motion = getattr(a, "motion", None)
     previous = t0
     for t, th, d in scans:
@@ -127,9 +128,11 @@ def build_cloud(scans, poses, a, tilt_of):
         h = yaw - np.radians(a.down)
         c, s = np.cos(h), np.sin(h)
         out.append(np.column_stack([x0 + c * X - s * Y, y0 + s * X + c * Y, a.height + Z]))
+        stamps.append(np.full(len(X), t))
     P = np.vstack(out)
     _, idx = np.unique(np.floor(P / a.voxel).astype(np.int64), axis=0, return_index=True)
-    return P[np.sort(idx)]
+    idx = np.sort(idx)
+    return (P[idx], np.concatenate(stamps)[idx]) if with_times else P[idx]
 
 
 # ---------------------------------------------------------------- 결과물
@@ -152,11 +155,31 @@ def angle_samples(motion, times):
     return np.round(np.column_stack([times, pitch, roll]), 3).tolist()
 
 
-def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, floor_pose=None, nav="", angles=None):
+def time_track(times, P, rows=None):
+    """시간 막대용: 점을 잰 시각 순서로 정렬하고, 바퀴마다 (x, y, 시각)을 cm·0.1초 단위로 담는다."""
+    order = np.argsort(times, kind="stable")
+    stamps = base64.b64encode(np.round(np.asarray(times)[order] * 10).astype(np.uint16).tobytes()).decode()
+    track = ""
+    if rows is not None:
+        seen = rows[rows[:, 5] > 0] if rows.shape[1] == 7 else rows
+        if len(seen):
+            xyt = np.column_stack([seen[:, 2] * 100, seen[:, 3] * 100, seen[:, 1] * 10])
+            track = base64.b64encode(np.round(xyt).astype(np.int16).tobytes()).decode()
+    return P[order], stamps, track
+
+
+def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, floor_pose=None, nav="", angles=None,
+                 times=None, rows=None):
+    """times(점마다 측정 시각, 초)를 주면 뷰어에 시간 막대가 생긴다. rows(바퀴별 경로)는 현재 위치 표시용."""
     rng = np.random.default_rng(0)
     if len(P) > max_points:
-        P = P[rng.choice(len(P), max_points, replace=False)]
+        pick = rng.choice(len(P), max_points, replace=False)
+        P = P[pick]
+        times = None if times is None else np.asarray(times)[pick]
         note += f" 화면에는 점 {max_points:,}개만 골라서 보여줘요."
+    stamps = track = ""
+    if times is not None and len(times) == len(P):
+        P, stamps, track = time_track(times, P, rows)
     top = max(1.0, round(float(np.percentile(P[:, 2], 99)), 1))
     with open(os.path.join(HERE, "viewer_template.html"), encoding="utf-8") as f:
         html = f.read()
@@ -167,6 +190,7 @@ def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, 
     rep = {"{{ANGLES}}": json.dumps(angles or [], allow_nan=False), "{{PTS}}": b64_int16(P), "{{PATHS}}": json.dumps(paths), "{{SECTIONS}}": nav,
            "{{MAP}}": b64_int16(map_xy) if map_xy is not None else "",
            "{{TOPZ}}": str(top), "{{CUTMAX}}": f"{top + 0.7:.2f}",
+           "{{TIMES}}": stamps, "{{TRACK}}": track,
            "{{FLOOR_POSE}}": json.dumps(floor_pose.tolist() if floor_pose is not None else None),
            "{{TITLE}}": escape(title), "{{DESC}}": escape(desc), "{{NOTE}}": escape(note)}
     for k, v in rep.items():
@@ -238,7 +262,8 @@ def save_trajectory(path, poses):
 
 def segment_nav(names, parts, index):
     links = []
-    for i, (_, rows) in enumerate(parts):
+    for i, part in enumerate(parts):
+        rows = part[1]
         label = f"{i+1}구간 {rows[0, 1]:.1f}~{rows[-1, 1]:.1f}초"
         url = quote(os.path.basename(names[i]) + "_3d.html")
         links.append(f"<strong>{label}</strong>" if i == index else f'<a href="{url}">{label}</a>')
@@ -338,12 +363,12 @@ def main(argv=None):
             if tilt_log:
                 # 기록한 기울기를 시각마다 보간해 빔마다 적용한다 (자이로·가속도 없이).
                 fixed = lambda bt: np.radians(np.interp(bt, pt, pv))  # noqa: E731
-            parts = single3d.track_sections(scans, a, a.motion, fixed)
+            parts = single3d.track_sections(scans, a, a.motion, fixed, times=True)
         except ValueError as exc:
             sys.exit(f"한 번 걷기 경로 추정 중단 · {exc}")
         # 안 맞는 두 지도를 한 좌표계에 포개지 않는다. 추적에 성공한 바퀴가 가장 많은 구간을 먼저 연다.
         primary = max(range(len(parts)), key=lambda i: np.count_nonzero(parts[i][1][:, 5]))
-        P, poses = parts[primary]
+        P, poses, times = parts[primary]
         if len(poses) != len(scans):
             path_offset = int(poses[0, 0])
             names = [stem + ("_single" if i == primary else f"_part{i+1:02d}") for i in range(len(parts))]
@@ -351,7 +376,7 @@ def main(argv=None):
             partial = (f"부분 결과 · {len(parts)}개 구간 중 {poses[0, 1]:.1f}~{poses[-1, 1]:.1f}초만 표시해요. "
                        "연결을 확인할 수 없는 구간은 합치지 않았어요. ")
             print("  ⚠ " + partial + "[3D 뷰어 열기]에서 구간을 확인하세요.")
-            for i, (points, rows) in enumerate(parts):
+            for i, (points, rows, stamps) in enumerate(parts):
                 if i == primary:
                     continue
                 save_trajectory(names[i] + "_traj.csv", rows)
@@ -359,7 +384,8 @@ def main(argv=None):
                 write_viewer(names[i] + "_3d.html", points, visible_path(rows), None,
                              title=f"부분 결과 · {i+1}구간", desc=height_note + f"이 구간의 첫 위치가 원점이에요. 높이 {a.height} m 고정 · {tilt_txt}",
                              angles=angle_samples(a.motion, rows[:, 1]),
-                             note="다른 구간과 위치를 맞추지 않았어요.", nav=segment_nav(names, parts, i))
+                             note="다른 구간과 위치를 맞추지 않았어요.", nav=segment_nav(names, parts, i),
+                             times=stamps, rows=rows)
                 print(f"  별도 구간 저장 · {names[i]}_3d.html")
             scans = scans[path_offset:path_offset + len(poses)]
             angles = angles[path_offset:path_offset + len(poses)]
@@ -375,7 +401,7 @@ def main(argv=None):
         if len(seen) < len(poses):
             print(f"  ⚠ 추적 실패 {len(poses)-len(seen)}/{len(poses)}바퀴는 점을 쌓지 않았어요.")
     else:
-        P = build_cloud(scans, poses, a, tilt_of)
+        P, times = build_cloud(scans, poses, a, tilt_of, with_times=True)
     print(f"3D 점 {len(P):,}개 | 높이 {np.percentile(P[:, 2], 2):.2f} ~ {np.percentile(P[:, 2], 98):.2f} m")
 
     name = os.path.splitext(os.path.basename(a.file))[0]
@@ -399,7 +425,7 @@ def main(argv=None):
         print(tilt_txt)
     write_png(base + ".png", P, poses, f"{name} | height {a.height} m, {label} | poses: {'single pass' if single else src}", floor)
     write_viewer(base + ".html", P, visible_path(poses), map_xy,
-                 title=f"{name} 3D 스캔", nav=nav, angles=samples,
+                 title=f"{name} 3D 스캔", nav=nav, angles=samples, times=times, rows=poses if single else None,
                  desc=partial + (route_summary + " · " if single else "")
                  + height_note + f"높이 {a.height} m 고정 · {tilt_txt}. {src}에 맞춰 쌓았어요. 색은 높이예요.",
                  floor_pose=floor_pose,
