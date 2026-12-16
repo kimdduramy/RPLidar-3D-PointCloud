@@ -31,6 +31,8 @@
   지도 +x = 수평 녹화를 시작할 때 라이다 0° 방향
 """
 import argparse
+from html import escape
+import json
 import copy
 import base64
 import os
@@ -41,6 +43,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import imu
+import floor3d
 import map_compare
 import single3d
 from slam2d import load_walk  # noqa: E402
@@ -133,7 +136,7 @@ def b64_int16(arr_m):
     return base64.b64encode(np.round(arr_m * 100).astype(np.int16).tobytes()).decode()
 
 
-def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000):
+def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000, floor_pose=None):
     rng = np.random.default_rng(0)
     if len(P) > max_points:
         P = P[rng.choice(len(P), max_points, replace=False)]
@@ -144,7 +147,8 @@ def write_viewer(path, P, path_xy, map_xy, title, desc, note, max_points=40000):
     rep = {"{{PTS}}": b64_int16(P), "{{PATH}}": b64_int16(path_xy[::4]),
            "{{MAP}}": b64_int16(map_xy) if map_xy is not None else "",
            "{{TOPZ}}": str(top), "{{CUTMAX}}": f"{top + 0.7:.2f}",
-           "{{TITLE}}": title, "{{DESC}}": desc, "{{NOTE}}": note}
+           "{{FLOOR_POSE}}": json.dumps(floor_pose.tolist() if floor_pose is not None else None),
+           "{{TITLE}}": escape(title), "{{DESC}}": escape(desc), "{{NOTE}}": escape(note)}
     for k, v in rep.items():
         html = html.replace(k, v)
     with open(path, "w", encoding="utf-8") as f:
@@ -158,12 +162,14 @@ def write_ply(path, P):
         np.savetxt(f, P, fmt="%.3f")
 
 
-def write_png(path, P, poses, title):
+def write_png(path, P, poses, title, floor=None):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     top = float(np.percentile(P[:, 2], 99))
     fig, ax = plt.subplots(1, 2, figsize=(14, 6))
     m = (P[:, 2] > 0.3) & (P[:, 2] < min(1.8, top - 0.3))
+    if floor is not None:
+        ax[0].scatter(*floor.T, s=3, color="#b43ebe", alpha=0.65)
     ax[0].scatter(P[m, 0], P[m, 1], s=0.5, c=P[m, 2], cmap="turbo", vmin=0, vmax=top)
     ax[0].plot(poses[:, 2], poses[:, 3], "k-", lw=1)
     ax[0].set_aspect("equal")
@@ -184,6 +190,8 @@ def build_parser():
     imu.options(ap)
     ap.add_argument("--poses", help="기존 경로를 빌릴 때만 사용. 생략하면 --imu와 기울인 녹화에서 경로 추정")
     ap.add_argument("--compare", action="store_true", help="보정 전후를 한 화면에 표시")
+    ap.add_argument("--auto-height", action="store_true",
+                    help="한 번 걷기에서 폰 기울기와 바닥까지의 거리로 라이다 높이 추정")
     ap.add_argument("--map", help="바닥에 깔 2D 지도 (기본: --poses 옆의 *_map.csv)")
     ap.add_argument("--height", type=float, default=2.0, help="바닥에서 라이다까지 높이(m)")
     ap.add_argument("--tilt", default="auto", help="숙인 각도(°). auto = 앞쪽 빔이 바닥에 닿았다고 보고 계산")
@@ -210,11 +218,16 @@ def main(argv=None):
     single = not a.poses
     if (single or a.compare) and not a.imu:
         sys.exit("동시에 기록한 LiDAR IMU 센서 파일이 필요해요. 기존 방법은 --poses로 경로를 지정하세요.")
+    if a.auto_height and (not single or a.ceiling is not None):
+        sys.exit("바닥 높이 자동 추정은 한 번 걷기에서 천장 높이를 비우고 사용하세요.")
     map_xy = None
     if single:
         a.align = "time"
         if a.map:
-            sys.exit("한 번 걷기에서는 고급 옵션의 2D 지도 파일을 비워 주세요.")
+            try:
+                map_xy = floor3d.load_map(a.map)
+            except ValueError as exc:
+                sys.exit(str(exc))
     else:
         poses = np.loadtxt(a.poses, delimiter=",", skiprows=1, ndmin=2)
         map_path = a.map or a.poses.replace("_traj.csv", "_map.csv")
@@ -238,6 +251,12 @@ def main(argv=None):
         tilt_mid = float(np.degrees(np.median(angles)))
         if not 1 < tilt_mid < 85 or np.median(np.abs(rolls)) > np.radians(30):
             sys.exit("폰 화면은 위로, 폰 윗변은 숙이는 쪽으로 향하게 고정하세요. 기울기를 확인해 주세요.")
+        if a.auto_height:
+            try:
+                a.height, hits = floor3d.estimate_height(scans, a, a.motion)
+            except ValueError as exc:
+                sys.exit(f"높이 자동 추정 중단 · {exc}")
+            print(f"높이 자동 추정 · {a.height:.2f} m · {len(scans)}바퀴 중 {hits}바퀴의 바닥을 기준으로 고정")
         if not np.isfinite(a.height) or a.height <= 0:
             sys.exit("높이를 계산하지 못했어요. 라이다 높이를 직접 입력하세요.")
         tilt_txt = f"스마트폰 기울기 중앙값 {tilt_mid:.1f}° (앞뒤·좌우 보정)"
@@ -256,10 +275,10 @@ def main(argv=None):
         tilt_of = lambda t: tilt_mid  # noqa: E731
         tilt_txt = f"기울기 {tilt_mid:.0f}°"
     print(f"높이 {a.height}m, {tilt_txt}, 숙인 쪽 라이다 각도 {a.down:.0f}°, 위치 맞추기: {a.align}")
-    if np.isfinite(r_up):
+    if not a.auto_height and np.isfinite(r_up):
         print(f"확인용: 반대쪽 빔 {r_up:.2f}m → 천장 높이 약 {a.height + r_up * np.sin(np.radians(tilt_mid)):.2f}m"
               " (실제 천장과 비슷하면 높이·기울기가 맞는 것)")
-    if np.isfinite(r_down) and abs(a.height / np.sin(np.radians(tilt_mid)) - r_down) > 0.5:
+    if not a.auto_height and np.isfinite(r_down) and abs(a.height / np.sin(np.radians(tilt_mid)) - r_down) > 0.5:
         print(f"  ⚠ 이 높이·기울기라면 숙인 쪽 빔이 바닥까지 {a.height / np.sin(np.radians(tilt_mid)):.1f}m여야 하는데"
               f" 실제는 {r_down:.1f}m — 값이나 --down 방향을 확인하세요")
 
@@ -283,18 +302,26 @@ def main(argv=None):
     name = os.path.splitext(os.path.basename(a.file))[0]
     base = stem + ("_single" if single else "_imu" if a.imu else "") + "_3d"
     src = "같은 녹화에서 추정한 경로" if single else os.path.basename(a.poses)
+    floor_pose = floor = None
+    info = "폰 기울기와 바닥까지의 거리로 높이를 추정했어요. " if a.auto_height else ""
+    if single and map_xy is not None:
+        floor_pose, hint = floor3d.align_map(map_xy, P)
+        floor = floor3d.rotate(map_xy, floor_pose[2]) + floor_pose[:2]
+        info += f"바닥 지도 {os.path.basename(a.map)} · {hint} "
+        print(f"2D 바닥 지도 · {os.path.basename(a.map)} · {hint}")
     write_ply(base + ".ply", P)
-    write_png(base + ".png", P, poses, f"{name} | height {a.height} m, tilt {tilt_mid:.0f}° | poses: {'single pass' if single else src}")
+    write_png(base + ".png", P, poses, f"{name} | height {a.height} m, tilt {tilt_mid:.0f}° | poses: {'single pass' if single else src}", floor)
     write_viewer(base + ".html", P, poses[:, 2:4], map_xy,
                  title=f"{name} 3D 스캔",
                  desc=f"높이 {a.height}m에서 {tilt_txt}로 숙여 찍은 단면을 {src}에 맞춰 쌓았어요. 색은 높이예요.",
-                 note=("\"위에서 자르기\"를 내리면 천장이 사라지고 안쪽이 보여요. "
+                 floor_pose=floor_pose,
+                 note=(info + "\"위에서 자르기\"를 내리면 천장이 사라지고 안쪽이 보여요. "
                        + ("위치를 다른 녹화에서 시간 비율로 빌려 와서 벽이 조금 번져 보일 수 있어요."
                           if a.align == "stretch" else "")))
     print(f"저장: {base}.html (브라우저로 열기), {base}.ply, {base}.png")
 
     if a.compare:
-        # 대조군에는 폰의 기울기나 회전량을 주지 않는다.
+        # 높이는 양쪽에 같은 값을 쓰고, 왼쪽은 고정 각도로 계산한다.
         if a.tilt != "auto":
             fixed = float(a.tilt)
         else:
@@ -318,6 +345,10 @@ def main(argv=None):
                 f"{spread[0]:.1f}~{spread[1]:.1f}°(가운데 90%)를 사용했어요. "
                 + ("한 번의 녹화로 각 경로를 독립적으로 추정했어요." if single else
                    "두 결과에 같은 외부 경로를 사용해 기울기 보정만 비교해요."))
+        if a.auto_height:
+            note += f" 두 결과 모두 폰과 라이다로 추정한 높이 {a.height} m를 사용해요."
+        if floor is not None:
+            note += " 바닥 지도는 [3D 뷰어 열기]에서 확인하세요."
         map_compare.write(base + "_compare.html", 3, left, map_compare.panel(P, poses, single), note, delta)
 
     if a.show:

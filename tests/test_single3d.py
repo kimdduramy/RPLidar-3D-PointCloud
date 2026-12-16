@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from laptop import map_compare, single3d, tilt3d
+from laptop import floor3d, map_compare, single3d, tilt3d
 
 
 def state(t):
@@ -96,3 +96,52 @@ class SingleTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 walk, _ = simulate(Path(d))
                 tilt3d.main([str(walk)])
+
+    def test_floor_and_auto_height(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            walk, phone = simulate(root)
+            args = [str(walk), "--imu", str(phone), "--imu-start", "0", "--auto-height"]
+            tilt3d.main(args)
+            traj = root / "room_single_traj.csv"
+            ply = root / "room_single_3d.ply"
+            data = np.loadtxt(traj, delimiter=",", skiprows=1)
+            np.testing.assert_allclose(data[:, 6], 1.5, atol=0.02)
+            original = traj.read_bytes(), ply.read_bytes()
+            floor = root / "같은 방_map.csv"
+            x, y = np.linspace(-2, 3, 120), np.linspace(-2, 2, 120)
+            walls = np.vstack(
+                [np.c_[x, x * 0 + 2], np.c_[x, x * 0 - 2], np.c_[y * 0 - 2, y], np.c_[y * 0 + 3, y]]
+            )
+            np.savetxt(
+                floor, floor3d.rotate(walls, -20) + [2, -1], header="x_m,y_m", comments="", delimiter=","
+            )
+            tilt3d.main(args + ["--map", str(floor)])
+            self.assertEqual(original, (traj.read_bytes(), ply.read_bytes()))
+            page = (root / "room_single_3d.html").read_text(encoding="utf-8")
+            self.assertIn("같은 방_map.csv", page)
+            pose = json.JSONDecoder().raw_decode(page.split("const floorPose=")[1])[0]
+            self.assertLess(abs(pose[2] - 20), 2)
+            fitted = floor3d.rotate(floor3d.load_map(floor), pose[2]) + pose[:2]
+            self.assertLess(np.mean(np.linalg.norm(fitted - walls, axis=1)), 0.10)
+
+    def test_fixed_wall_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            walk, phone = simulate(Path(d))
+            a = tilt3d.build_parser().parse_args([str(walk), "--imu", str(phone), "--imu-start", "0"])
+            motion = tilt3d.imu.load(a, 10, tilted=True)
+            # 시작할 때 숙인 쪽 빔은 바닥에 닿기 전에 정면 벽에 닿는다.
+            with self.assertRaisesRegex(ValueError, "직접 입력"):
+                floor3d.estimate_height(tilt3d.load_walk(walk)[:12], a, motion)
+
+    def test_floor_input(self):
+        with tempfile.TemporaryDirectory() as d:
+            walk, _ = simulate(Path(d))
+            with self.assertRaisesRegex(ValueError, "map.csv"):
+                floor3d.load_map(walk)
+            walk.write_text("x_m,y_m\n1,0\n1,2\n1,nan\n")
+            with self.assertRaisesRegex(ValueError, "map.csv"):
+                floor3d.load_map(walk)
+        pose, hint = floor3d.align_map(np.ones((10, 2)), np.zeros((3, 3)))
+        np.testing.assert_equal(pose, [0, 0, 0])
+        self.assertIn("원래 위치", hint)
