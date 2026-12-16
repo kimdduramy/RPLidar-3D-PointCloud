@@ -74,6 +74,13 @@ class FakeGitHub:
             return 201, {"sha": self._put_tree(files)}
         if method == "POST" and p == base + "/git/commits":
             return 201, {"sha": self._put_commit(body["message"], body["tree"], body["parents"])}
+        if method == "GET" and p.startswith(base + "/git/trees/"):
+            name = p.rsplit("/", 1)[1]
+            if name not in self.refs:
+                return 404, {"message": "Not Found"}
+            return 200, {"tree": [{"path": k, "type": "blob", "sha": v} for k, v in sorted(self.files(name).items())]}
+        if method == "GET" and p.startswith(base + "/git/blobs/"):
+            return 200, {"content": base64.b64encode(self.blobs[p.rsplit("/", 1)[1]]).decode(), "encoding": "base64"}
         if method == "GET" and p.startswith(base + "/contents/"):
             branch = q.split("ref=")[1]
             sha = self.files(branch).get(p[len(base + "/contents/"):])
@@ -91,7 +98,8 @@ def serve(fake):
         def _do(self):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n)) if n else None
-            if self.headers.get("Authorization") != "Bearer good":
+            auth = self.headers.get("Authorization")
+            if auth != "Bearer good" and not (auth is None and self.command == "GET"):
                 code, out = 401, {"message": "Bad credentials"}
             else:
                 with fake.lock:
@@ -180,6 +188,36 @@ class UploadTest(unittest.TestCase):
         folder = gu.upload_recording(self.walk, "good", self.log.append)
         self.assertIn(f"{folder}/walk20.csv", self.fake.files(gu.BRANCH))
         self.assertEqual(self.fake.commits[self.fake.refs[gu.BRANCH]]["parents"][0] in self.fake.commits, True)
+
+
+    def test_other_computer_downloads(self):
+        """노트북 A가 올린 녹화를 컴퓨터 B가 목록에서 보고 가져옴 (토큰 없이)"""
+        self.assertEqual(gu.list_remote(""), [])  # 아직 브랜치 없음
+        gu.upload_recording(self.walk, "good", self.log.append)
+        with open(self.walk, "rb") as f:
+            original = f.read()
+        with tempfile.TemporaryDirectory() as other:
+            with mock.patch.object(gu, "ROOT", other):
+                rows = gu.list_remote("")
+                self.assertEqual([r["name"] for r in rows], ["walk20.csv"])
+                self.assertTrue(rows[0]["phone"])
+                self.assertEqual(rows[0]["local"], "")
+                path = gu.download(rows[0], "", self.log.append)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), original)
+                self.assertTrue(os.path.isfile(os.path.join(other, "data", "walk20.imu.json")))
+                self.assertTrue(os.path.isfile(os.path.join(other, "data", "phone", "phone_1.csv")))
+                self.assertEqual(gu.list_remote("")[0]["local"], "같음")
+                self.assertEqual(gu.download(rows[0], "", self.log.append), path)  # 두 번 받아도 그대로
+                # 같은 이름의 다른 녹화가 이미 있으면 덮어쓰지 않고 이름을 바꿔 받음
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("scan,t_s,theta_deg,dist_mm,quality\n")
+                self.assertEqual(gu.list_remote("")[0]["local"], "다름")
+                p2 = gu.download(rows[0], "", self.log.append)
+                self.assertTrue(p2.endswith("walk20_github.csv"))
+                self.assertTrue(os.path.isfile(os.path.join(other, "data", "walk20_github.imu.json")))
+                with open(path, encoding="utf-8") as f:
+                    self.assertEqual(f.read().count("\n"), 1)
 
 
 if __name__ == "__main__":

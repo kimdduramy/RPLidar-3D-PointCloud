@@ -4,6 +4,8 @@
   python laptop/github_upload.py --check              # 토큰과 저장소 연결 확인
   python laptop/github_upload.py data/walk20.csv      # 녹화 하나 올리기 (폰 기록이 연결돼 있으면 같이)
   python laptop/github_upload.py --pending            # 인터넷이 없어서 못 올린 것 다시 올리기
+  python laptop/github_upload.py --list               # 깃허브에 올라간 녹화 목록
+  python laptop/github_upload.py --get walk20.csv     # 깃허브에서 노트북 data/로 가져오기 (다른 컴퓨터에서)
 
 - 올리는 곳: 저장소의 `recordings` 브랜치, `recordings/auto/날짜/` 폴더. main에는 올리지 않아요
   (코드는 PR로만 합치는 약속). 필요하면 나중에 PR로 main에 합쳐요.
@@ -294,13 +296,134 @@ def upload_with_queue(walk_path, token=None, emit=print):
     return done, len(left)
 
 
+# ---------------------------------------------------------------- 가져오기 (다른 컴퓨터에서)
+def _call_read(token, path):
+    """읽기는 토큰 없이도 됨 (공개 저장소). 토큰이 있으면 같이 보내서 횟수 제한을 넉넉하게."""
+    if token:
+        return _call(token, "GET", path, ok404=True)
+    req = urllib.request.Request(API + path, headers={
+        "Accept": "application/vnd.github+json", "User-Agent": "chungmi-lidar-gui"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        if e.code == 403:
+            raise UploadError("깃허브 읽기 횟수 제한에 걸렸어요. 한 시간 뒤에 하거나 토큰을 넣어 주세요.") from None
+        raise UploadError(f"깃허브 오류 {e.code}") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise UploadError(f"인터넷 연결이 안 돼요 ({getattr(e, 'reason', e)})") from None
+
+
+def _blob(token, sha):
+    b = _call_read(token, f"/repos/{REPO}/git/blobs/{sha}")
+    if b is None:
+        raise UploadError("파일을 찾지 못했어요.")
+    return base64.b64decode(b["content"])
+
+
+def list_remote(token=None):
+    """깃허브 recordings 브랜치에 올라간 녹화들 (최신이 위).
+    반환: [{"name", "day", "uploaded", "scans", "seconds", "phone", "files": {파일 이름: (경로, sha)}, "local"}]"""
+    token = token if token is not None else load_token()
+    tree = _call_read(token, f"/repos/{REPO}/git/trees/{BRANCH}?recursive=1")
+    if tree is None:
+        return []  # 아직 아무것도 안 올라감
+    paths = {e["path"]: e["sha"] for e in tree.get("tree", []) if e.get("type") == "blob"}
+    rows = []
+    if INDEX in paths:
+        text = _blob(token, paths[INDEX]).decode("utf-8", errors="replace")
+        for line in text.splitlines()[1:]:
+            p = line.split(",")
+            if len(p) < 7:
+                continue
+            day, files = p[1], p[6].split()
+            got = {f: (f"{FOLDER}/{day}/{f}", paths[f"{FOLDER}/{day}/{f}"])
+                   for f in files if f"{FOLDER}/{day}/{f}" in paths}
+            walk = next((f for f in files if f.endswith(".csv") and not f.startswith("phone")), None)
+            if not walk or walk not in got:
+                continue
+            rows.append({"name": walk, "day": day, "uploaded": p[0], "scans": p[3], "seconds": p[4],
+                         "phone": p[5] == "있음", "files": got})
+    for r in rows:
+        r["local"] = local_state(r)
+    return rows[::-1]
+
+
+def local_state(row):
+    """이 컴퓨터 data/에: "같음"(이미 있음) / "다름"(같은 이름, 다른 내용) / "" (없음)"""
+    path = os.path.join(ROOT, "data", row["name"])
+    if not os.path.isfile(path):
+        return ""
+    with open(path, "rb") as f:
+        return "같음" if blob_sha(f.read()) == row["files"][row["name"]][1] else "다름"
+
+
+def download(row, token=None, emit=print):
+    """녹화 하나(와 폰 기록)를 data/로. 녹화 파일은 덮어쓰지 않는다. 반환: 녹화 파일 경로"""
+    token = token if token is not None else load_token()
+    data_dir = os.path.join(ROOT, "data")
+    os.makedirs(os.path.join(data_dir, "phone"), exist_ok=True)
+    name = row["name"]
+    stem, ext = os.path.splitext(name)
+    target = os.path.join(data_dir, name)
+    walk_sha = row["files"][name][1]
+    if os.path.isfile(target):
+        with open(target, "rb") as f:
+            if blob_sha(f.read()) == walk_sha:
+                emit(f"  {name}은(는) 이미 이 컴퓨터에 있어요")
+                return target
+        target = os.path.join(data_dir, f"{stem}_github{ext}")  # 같은 이름, 다른 녹화 → 이름을 바꿔 받음
+        n = 2
+        while os.path.exists(target):
+            target = os.path.join(data_dir, f"{stem}_github{n}{ext}")
+            n += 1
+    got = []
+    for f, (_, sha) in row["files"].items():
+        data = _blob(token, sha)
+        if f == name:
+            dest = target
+        elif f.endswith(".imu.json"):
+            dest = os.path.splitext(target)[0] + ".imu.json"  # 녹화 이름과 맞춤
+        else:
+            dest = os.path.join(data_dir, "phone", f)
+            if os.path.exists(dest):
+                got.append(f)
+                continue  # 같은 폰 기록이 이미 있음
+        tmp = dest + ".part"
+        with open(tmp, "wb") as out:
+            out.write(data)
+        os.replace(tmp, dest)
+        got.append(f)
+    emit(f"  깃허브에서 가져옴: {', '.join(got)} → {_rel(target)}")
+    return target
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="녹화 파일을 깃허브 recordings 브랜치에 기록")
     ap.add_argument("files", nargs="*", help="올릴 walk CSV")
     ap.add_argument("--check", action="store_true", help="토큰과 저장소 연결만 확인")
     ap.add_argument("--pending", action="store_true", help="못 올린 녹화 다시 올리기")
+    ap.add_argument("--list", action="store_true", help="깃허브에 올라간 녹화 목록 보기")
+    ap.add_argument("--get", nargs="+", metavar="이름", help="깃허브에서 data/로 가져오기 (예: walk20.csv)")
     a = ap.parse_args(argv)
     try:
+        if a.list or a.get:
+            rows = list_remote()
+            if a.list:
+                for r in rows:
+                    print(f"{r['day']}  {r['name']:16s} {r['scans']:>5}바퀴 {r['seconds']:>4}초"
+                          f"  폰 {'있음' if r['phone'] else '없음'}  {('이 컴퓨터에 ' + r['local']) if r['local'] else ''}")
+                if not rows:
+                    print("아직 깃허브에 올라간 녹화가 없어요")
+            for want in a.get or []:
+                r = next((r for r in rows if r["name"] == want or r["name"] == want + ".csv"), None)
+                if r is None:
+                    print(f"깃허브에 {want}이(가) 없어요")
+                else:
+                    download(r)
+            return
         if a.check:
             print(check(load_token()))
             return

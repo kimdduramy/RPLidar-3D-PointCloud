@@ -45,6 +45,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import phyphox
 import github_upload  # noqa: E402
+import qr  # noqa: E402
 import gui_options  # noqa: E402
 
 SETTINGS_PATH = os.path.join(ROOT, "gui_settings.json")
@@ -800,8 +801,10 @@ class App:
         ttk.Button(lb, text="파이에서 가져오기…", command=self.pi_pick_files).grid(row=0, column=0, sticky="we")
         ttk.Button(lb, text="다른 파일 열기…", command=self._home_open_file).grid(row=0, column=1, sticky="we",
                                                                          padx=(6, 0))
+        ttk.Button(lb, text="깃허브에서 가져오기…", command=self.gh_pick).grid(row=1, column=0, sticky="we",
+                                                                          pady=(6, 0))
         ttk.Button(lb, text="모든 결과 파일 보기", command=lambda: self.goto(self.tabres)).grid(
-            row=1, column=0, columnspan=2, sticky="we", pady=(6, 0))
+            row=1, column=1, sticky="we", padx=(6, 0), pady=(6, 0))
         tv = ttk.Treeview(left, columns=("info",), show="tree headings", selectmode="browse", style="Rec.Treeview")
         tv.heading("#0", text="이름", anchor="w")
         tv.heading("info", text="만든 것", anchor="w")
@@ -1084,8 +1087,10 @@ class App:
         self.live_browser_btn = ttk.Button(ur, text="노트북에서", state="disabled",
                                            command=lambda: webbrowser.open(self.live_local_url))
         self.live_browser_btn.pack(side="left")
+        ttk.Button(t2, text="QR 코드로 핸드폰에 띄우기", command=self.open_qr).pack(anchor="w", pady=(4, 0))
         self.live_url_more = self._hint(t2, "", 330)
         self.live_url_more.pack(anchor="w")
+        self.qr_win = None
 
         t3 = self._card(tiles, "핸드폰 센서 · 선택")
         t3.grid(row=0, column=2, sticky="nswe", padx=(6, 0))
@@ -1880,6 +1885,161 @@ class App:
                 after()
         self._bg(work, done)
 
+    # ---------------- 핸드폰에 바로 띄우기: QR 코드 (카톡으로 주소를 보내지 않아도 됨)
+    def open_qr(self):
+        if self.qr_win is not None and self.qr_win.winfo_exists():
+            self.qr_win.lift()
+            self._qr_refresh()
+            return
+        w = tk.Toplevel(self.root)
+        w.title("핸드폰으로 지도 보기 — QR 코드")
+        w.configure(background="white")
+        self.qr_win = w
+        ttk.Label(w, text="핸드폰 기본 카메라로 ①을 찍어 와이파이에 연결한 뒤, ②를 찍으면 지도가 바로 열려요",
+                  font=self.bold_font, background="white").grid(row=0, column=0, columnspan=2, padx=16, pady=(14, 6))
+        hs = self.settings.get("hotspot") or {}
+        self.qr_ssid = tk.StringVar(value=hs.get("ssid", ""))
+        self.qr_pw = tk.StringVar(value=hs.get("password", ""))
+        self.qr_pick = tk.StringVar()
+        for col, title in ((0, "① 노트북 핫스팟 와이파이"), (1, "② 실시간 지도 주소")):
+            ttk.Label(w, text=title, font=self.big_font, background="white").grid(row=1, column=col, pady=(4, 0))
+        self.qr_cv = []
+        for col in (0, 1):
+            cv = tk.Canvas(w, width=300, height=300, background="white", highlightthickness=0)
+            cv.grid(row=2, column=col, padx=16, pady=4)
+            self.qr_cv.append(cv)
+        left = ttk.Frame(w, padding=(16, 0))
+        left.grid(row=3, column=0, sticky="n")
+        ttk.Label(left, text="핫스팟 이름").grid(row=0, column=0, sticky="w")
+        ttk.Entry(left, textvariable=self.qr_ssid, width=22).grid(row=0, column=1, padx=4)
+        ttk.Label(left, text="암호").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Entry(left, textvariable=self.qr_pw, width=22).grid(row=1, column=1, padx=4, pady=(4, 0))
+        self._hint(left, "윈도우 설정 → 네트워크 및 인터넷 → 모바일 핫스팟에서 이름·암호를 봐요. "
+                   "한 번 넣으면 기억해요. 이미 연결된 핸드폰은 ①을 건너뛰어요.", 300).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        right = ttk.Frame(w, padding=(16, 0))
+        right.grid(row=3, column=1, sticky="n")
+        self.qr_combo = ttk.Combobox(right, textvariable=self.qr_pick, state="readonly", width=30)
+        self.qr_combo.grid(row=0, column=0, sticky="w")
+        self.qr_combo.bind("<<ComboboxSelected>>", lambda e: self._qr_refresh())
+        self._hint(right, "안 열리면 위에서 다른 주소를 골라요. 핸드폰 모바일 데이터를 끄면 헷갈리지 않아요. "
+                   "이 창을 부스 화면에 띄워 두면 손님도 바로 찍어서 볼 수 있어요.", 300).grid(
+            row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Button(w, text="닫기", command=w.destroy).grid(row=4, column=0, columnspan=2, pady=12)
+        for v in (self.qr_ssid, self.qr_pw):
+            v.trace_add("write", lambda *_: self._qr_refresh())
+        self._qr_refresh()
+
+    def _qr_draw(self, cv, text, empty):
+        cv.delete("all")
+        if not text:
+            cv.create_text(150, 150, text=empty, fill="#777", font=self.big_font, justify="center", width=260)
+            return
+        try:
+            m = qr.make(text)
+        except ValueError as e:
+            cv.create_text(150, 150, text=str(e), fill=ERR_FG, justify="center", width=260)
+            return
+        n = len(m) + 8  # 바깥 여백 4칸씩 (카메라가 잘 읽게)
+        k = 300 // n
+        off = (300 - k * n) // 2 + 4 * k
+        for y, row in enumerate(m):
+            for x, dark in enumerate(row):
+                if dark:
+                    cv.create_rectangle(off + x * k, off + y * k, off + (x + 1) * k, off + (y + 1) * k,
+                                        fill="black", outline="")
+
+    def _qr_refresh(self):
+        if self.qr_win is None or not self.qr_win.winfo_exists():
+            return
+        ssid, pw = self.qr_ssid.get().strip(), self.qr_pw.get()
+        self.settings["hotspot"] = {"ssid": ssid, "password": pw}
+        self._qr_draw(self.qr_cv[0], qr.wifi_text(ssid, pw) if ssid else "",
+                      "아래에 핫스팟 이름과 암호를 넣으면 나와요")
+        urls = list(self.live_urls)
+        self.qr_combo.configure(values=urls)
+        if urls and self.qr_pick.get() not in urls:
+            self.qr_pick.set(urls[0])
+        if not urls:
+            self.qr_pick.set("")
+        self._qr_draw(self.qr_cv[1], self.qr_pick.get() if urls else "",
+                      "실시간 지도가 꺼져 있어요\n[● 녹화 시작]이나 [▶ 재생 시작]을 누르면 나와요")
+
+    # ---------------- 깃허브에서 가져오기 (다른 컴퓨터에서 녹화를 받아 2D·3D 만들기)
+    def gh_pick(self):
+        w = tk.Toplevel(self.root)
+        w.title("깃허브에서 녹화 가져오기")
+        w.geometry("760x460")
+        f = ttk.Frame(w, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=f"깃허브 '{github_upload.BRANCH}' 브랜치에 올라간 녹화 (다른 노트북에서 측정한 것도 보여요)",
+                  font=self.bold_font).pack(anchor="w")
+        cols = ("day", "name", "scans", "sec", "phone", "local")
+        tv = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended", height=12)
+        for c, t, wd in zip(cols, ("날짜", "이름", "바퀴", "길이(초)", "핸드폰", "이 컴퓨터"), (100, 200, 70, 80, 70, 120)):
+            tv.heading(c, text=t, anchor="w")
+            tv.column(c, width=wd, stretch=c == "name")
+        tv.pack(fill="both", expand=True, pady=8)
+        state = ttk.Label(f, text="목록 받는 중…", foreground="#b05000")
+        state.pack(anchor="w")
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(8, 0))
+        rows = []
+        note = []  # 목록을 다시 받은 뒤 보여 줄 글 (가져오기 결과)
+
+        def show(res):
+            if not w.winfo_exists():
+                return
+            tv.delete(*tv.get_children())
+            if isinstance(res, Exception):
+                state.configure(text=f"목록을 못 받았어요: {res}", foreground=ERR_FG)
+                return
+            rows[:] = res
+            for i, r in enumerate(res):
+                local = {"같음": "있음", "다름": "같은 이름 다른 파일"}.get(r["local"], "")
+                tv.insert("", "end", iid=str(i), values=(r["day"], r["name"], r["scans"], r["seconds"],
+                                                         "있음" if r["phone"] else "", local))
+            if note:
+                state.configure(text=note.pop(), foreground="#1b7a1b")
+                return
+            state.configure(text=(f"녹화 {len(res)}개 · 골라서 [가져오기] (Ctrl·Shift로 여러 개)" if res
+                                  else "아직 깃허브에 올라간 녹화가 없어요"), foreground="#555")
+
+        def load():
+            state.configure(text="목록 받는 중…", foreground="#b05000")
+            self._bg(github_upload.list_remote, show)
+
+        def get():
+            sel = [rows[int(i)] for i in tv.selection()]
+            if not sel:
+                messagebox.showinfo("깃허브에서 가져오기", "가져올 녹화를 골라 주세요.", parent=w)
+                return
+            state.configure(text=f"{len(sel)}개 가져오는 중…", foreground="#b05000")
+            msgs = []
+
+            def work():
+                return [github_upload.download(r, emit=msgs.append) for r in sel]
+
+            def done(res):
+                for m in msgs:
+                    self.log("[깃허브]" + m, "ok")
+                if isinstance(res, Exception):
+                    self.log(f"[깃허브] 가져오기 실패: {res}", "err")
+                    if w.winfo_exists():
+                        state.configure(text=f"가져오기 실패: {res}", foreground=ERR_FG)
+                    return
+                self.home_path = res[-1]
+                self.refresh_home(select=res[-1])
+                if w.winfo_exists():
+                    note[:] = [f"✔ {len(res)}개 가져옴 → data/ · 녹화 목록에서 골라 2D·3D를 만들어요"]
+                    load()
+            self._bg(work, done)
+        ttk.Button(bar, text="가져오기", style="Big.TButton", command=get).pack(side="left")
+        ttk.Button(bar, text="새로 고침", command=load).pack(side="left", padx=8)
+        ttk.Button(bar, text="닫기", command=w.destroy).pack(side="right")
+        tv.bind("<Double-1>", lambda e: get())
+        load()
+
     # ---------------- 깃허브 자동 기록 (laptop/github_upload.py)
     def _gh_show_state(self, text=None, color="#555"):
         if not (self.setup_win is not None and self.setup_win.winfo_exists() and hasattr(self, "gh_state")):
@@ -2205,6 +2365,7 @@ class App:
             self.live_url.set(self.live_urls[0])
             if len(self.live_urls) > 1:
                 self.live_url_more.configure(text="안 되면: " + ", ".join(self.live_urls[1:]))
+            self._qr_refresh()
         if "새 녹화 받는 중" in line:
             self.live_state.configure(text="● 파이에서 받는 중", foreground="#1b7a1b")
 
@@ -2216,6 +2377,8 @@ class App:
         self.live_state.configure(text="꺼져 있음", foreground="#777")
         self.live_url.set("(켜면 나와요)")
         self.live_url_more.configure(text="")
+        self.live_urls = []
+        self._qr_refresh()
         if code not in (0, None) and code > 0:
             self.log(f"✘ 실시간 지도가 오류로 꺼졌어요 (종료 코드 {code}) — 위 로그를 확인하세요", "err")
         else:
