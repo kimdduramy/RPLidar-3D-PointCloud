@@ -70,42 +70,60 @@ def relocate(points, model, origin, yaw, elapsed):
     return best, score
 
 
-def _section(scans, args, motion, fixed):
-    """경로 파일 없이 라이다의 수직면과 폰의 짧은 구간 운동을 함께 사용한다."""
-    down = np.radians(args.down)
-    # 기울기가 변하면 벽에 닿는 높이도 바뀐다. 같은 높이로 본 오래된 단면에 매달리지 않는다.
-    shaking = getattr(motion, "shaking", False)
-    keys = deque(maxlen=7 if shaking else 12)
-    # 보정 전후에 같은 바닥 제외 범위를 적용한다. 고정 각도 쪽에는 폰의 경로 정보를 주지 않는다.
-    vibrating = shaking or getattr(getattr(args, "motion", None), "shaking", False)
-    floor_margin = 0.20 if vibrating else 0.11
-    model = None
-    last_key = None
-    pose = np.zeros(3)
-    velocity = np.zeros(3)
-    previous = scans[0][0]
-    rows = []
-    clouds = []
-    weak = 0
-    height = args.height
-    last_match = None
-    anchor = None
-    last_good = -1
-    if not np.isfinite(height) or height <= 0 or not 0 < args.voxel or args.min_range >= args.max_range:
-        raise ValueError("라이다 높이, 거리 범위와 점 간격을 확인하세요.")
-    max_gap = 3.0 if motion is not None else 1.5
-    for i, scan in enumerate(scans):
+class Track3D:
+    """한 바퀴씩 넣으면 위치를 찾고 그 바퀴의 3D 점을 돌려준다 (실시간 3D와 _section()이 같이 씀).
+
+    live=True면 기록이 끊기거나 벽을 오래 놓쳐도 멈추지 않고 계속 시도한다 (실시간 화면용).
+    """
+
+    def __init__(self, args, motion, fixed, live=False):
+        self.args, self.motion, self.fixed, self.live = args, motion, fixed, live
+        self.down = np.radians(args.down)
+        # 기울기가 변하면 벽에 닿는 높이도 바뀐다. 같은 높이로 본 오래된 단면에 매달리지 않는다.
+        self.shaking = getattr(motion, "shaking", False)
+        self.keys = deque(maxlen=7 if self.shaking else 12)
+        # 보정 전후에 같은 바닥 제외 범위를 적용한다. 고정 각도 쪽에는 폰의 경로 정보를 주지 않는다.
+        vibrating = self.shaking or getattr(getattr(args, "motion", None), "shaking", False)
+        self.floor_margin = 0.20 if vibrating else 0.11
+        self.model = None
+        self.last_key = None
+        self.pose = np.zeros(3)
+        self.velocity = np.zeros(3)
+        self.previous = None
+        self.weak = 0
+        self.height = args.height
+        self.last_match = None
+        self.anchor = None
+        self.last_good = -1
+        self.i = 0
+        if (not np.isfinite(self.height) or self.height <= 0 or not 0 < args.voxel
+                or args.min_range >= args.max_range):
+            raise ValueError("라이다 높이, 거리 범위와 점 간격을 확인하세요.")
+        # 실시간은 오래 놓쳐도 끊지 않고 계속 맞춰 본다.
+        self.max_gap = np.inf if live else (3.0 if motion is not None else 1.5)
+
+    def step(self, scan):
+        """반환: (기록 한 줄 [i, t, x, y, yaw°, 일치율, 높이], 3D 점 N×3 또는 None).
+        벽을 너무 오래 놓쳐 이 구간을 끝내야 하면 None (live=False일 때만)."""
+        args, motion, down = self.args, self.motion, self.down
+        pose, velocity, model, anchor = self.pose, self.velocity, self.model, self.anchor
+        height, i = self.height, self.i
         t, th, d = scan
+        previous = t if self.previous is None else self.previous
         dt = t - previous
         if i and not 0 < dt <= 0.8:
-            raise ValueError(f"{t:.1f}초 근처 라이다 기록이 끊겨 위치를 연결할 수 없어요.")
+            if not self.live:
+                raise ValueError(f"{t:.1f}초 근처 라이다 기록이 끊겨 위치를 연결할 수 없어요.")
+            # 실시간: 끊긴 동안 움직임을 모르니 속도를 버리고 한 바퀴 간격으로 본다.
+            velocity[:] = 0
+            previous, dt = t - 0.15, 0.15
         period = min(dt, 0.25)
-        bt, x, y, z = project(scan, period, down, motion, fixed)
+        bt, x, y, z = project(scan, period, down, motion, self.fixed)
         valid = (d >= 1000 * args.min_range) & (d <= 1000 * args.max_range) & np.isfinite(x + y + z)
         # 바닥과 천장은 수평 이동량을 알려주지 않는다. 위치 추정에서만 빼고 3D에는 남긴다.
         ceiling = args.ceiling if args.ceiling else height + 1.0
         # 걸을 때 높이 오차 때문에 바닥선이 벽으로 들어오는 것을 줄인다.
-        keep = valid & (z + height > floor_margin) & (z + height < ceiling - 0.14)
+        keep = valid & (z + height > self.floor_margin) & (z + height < ceiling - 0.14)
         turn = velocity[2] * dt
         dv = np.zeros(2)
         if motion is not None and dt > 0:
@@ -127,8 +145,9 @@ def _section(scans, args, motion, fixed):
         guess[2] = slam2d.wrap(guess[2])
         score = 0.0
         estimated = guess
+        last_match = self.last_match
         gap = t - last_match if last_match is not None else 0
-        if len(points) >= 24 and gap <= max_gap:
+        if len(points) >= 24 and gap <= self.max_gap:
             if model is None:
                 estimated = np.zeros(3)
                 score = 1.0
@@ -151,6 +170,7 @@ def _section(scans, args, motion, fixed):
                         estimated, score = p, quality
                     if score >= 0.60:
                         break
+        cloud = None
         if score:
             if motion is not None and gap > 0.55:
                 # 놓친 동안의 이동을 한 바퀴 동안의 속도로 계산하지 않는다.
@@ -162,35 +182,53 @@ def _section(scans, args, motion, fixed):
                 step[2] = slam2d.wrap(step[2])
                 velocity = 0.45 * velocity + 0.55 * step / dt
                 velocity[:2] += 0.25 * dv
-            last_match, anchor, last_good = t, estimated, i
+            self.last_match, self.anchor, self.last_good = t, estimated, i
+            last_key = self.last_key
             if last_key is None or (
-                score >= (0.50 if shaking else 0.55)
+                score >= (0.50 if self.shaking else 0.55)
                 and (
                     np.linalg.norm(estimated[:2] - last_key[:2]) > 0.10
                     or abs(slam2d.wrap(estimated[2] - last_key[2])) > 0.12
                 )
             ):
-                keys.append(slam2d.transform(points, estimated))
-                m = slam2d.voxel(np.vstack(keys), 0.045)
+                self.keys.append(slam2d.transform(points, estimated))
+                m = slam2d.voxel(np.vstack(self.keys), 0.045)
                 tree = cKDTree(m)
-                model = (tree, m, slam2d.map_normals(m, tree))
-                last_key = estimated.copy()
-            normals = model[2]
+                self.model = (tree, m, slam2d.map_normals(m, tree))
+                self.last_key = estimated.copy()
+            normals = self.model[2]
             if np.linalg.eigvalsh(normals.T @ normals / len(normals))[0] < 0.05:
-                weak += 1
-            clouds.append(np.column_stack([slam2d.transform(xy[valid], estimated), height + z[valid]]))
+                self.weak += 1
+            cloud = np.column_stack([slam2d.transform(xy[valid], estimated), height + z[valid]])
         else:
             velocity *= 0.5
-            if gap > max_gap:
-                # 실패가 시작된 지점부터 새 좌표계로 다시 계산할 수 있도록 뒤쪽은 돌려준다.
-                rows = rows[:last_good + 1]
-                break
-        pose, previous = estimated, t
-        rows.append([i, t, pose[0], pose[1], np.degrees(pose[2]), score, height])
+            if gap > self.max_gap:
+                self.velocity = velocity
+                return None
+        self.pose, self.velocity, self.previous = estimated, velocity, t
+        self.i += 1
+        return [i, t, estimated[0], estimated[1], np.degrees(estimated[2]), score, height], cloud
+
+
+def _section(scans, args, motion, fixed):
+    """경로 파일 없이 라이다의 수직면과 폰의 짧은 구간 운동을 함께 사용한다."""
+    tracker = Track3D(args, motion, fixed)
+    rows = []
+    clouds = []
+    for scan in scans:
+        out = tracker.step(scan)
+        if out is None:
+            # 실패가 시작된 지점부터 새 좌표계로 다시 계산할 수 있도록 뒤쪽은 돌려준다.
+            rows = rows[:tracker.last_good + 1]
+            break
+        row, cloud = out
+        rows.append(row)
+        if cloud is not None:
+            clouds.append(cloud)
     poses = np.array(rows)
     if not clouds:
         return None, poses
-    if weak > len(rows) * 0.2:
+    if tracker.weak > len(rows) * 0.2:
         print("  ⚠ 평행한 벽이 많아 벽을 따라 이동한 거리는 부정확할 수 있어요.")
     points = np.vstack(clouds)
     _, idx = np.unique(np.floor(points / args.voxel).astype(np.int64), axis=0, return_index=True)

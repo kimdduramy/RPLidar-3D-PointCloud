@@ -1,5 +1,5 @@
 """
-실시간 2D 지도 — 걸으면서 노트북 화면·핸드폰으로 지도가 그려지는 걸 봄 (노트북)
+실시간 2D·3D 지도 — 걸으면서 노트북 화면·핸드폰으로 지도가 그려지는 걸 봄 (노트북)
 
   [파이]   python rpi/record_2d.py --name walk20 --live
   [노트북] python laptop/live2d.py
@@ -9,6 +9,7 @@
   녹화로 시험·시연 (라이다 없이):
   python laptop/live2d.py --replay recordings/walk17.csv            # 실제 속도로 다시 재생
   python laptop/live2d.py --replay recordings/walk17.csv --loop     # 끝나면 처음부터 계속 (부스용)
+  실시간 3D (라이다를 기울여 들기): python laptop/live2d.py --3d --ceiling 3.0   (처음 2초 가만히)
   재생 중 일시정지·건너뛰기: POST /pause, /play, /seek?t=초 (GUI 녹화 화면의 시간 막대가 씀)
 
 구조
@@ -150,6 +151,127 @@ def replay_source(path, speed, loop, q, stop, restart, ctl=None):
 
 
 # ---------------------------------------------------------------- 계산
+class Live3D:
+    """실시간 3D: 기울여 든 라이다로 한 바퀴씩 위치를 찾고 3D 점을 쌓는다 (single3d.py와 같은 계산).
+
+    LiveSLAM과 같은 모양(map_pts, poses, scores, n_lost, step)이라 Live 클래스가 그대로 쓴다.
+    map_pts는 [x, y, z] (m). 핸드폰 센서 없이 처음 몇 초로 정한 기울기 하나를 계속 쓴다.
+    """
+
+    WARMUP = 15  # 기울기를 재는 바퀴 수 (약 2초)
+
+    def __init__(self, a):
+        self.a = a
+        self.poses, self.scores = [], []
+        self.n_lost = 0
+        self.buf = []
+        self.tracker = None
+        self.tilt = None        # 정해진 기울기(°), 재는 중이면 None
+        self.height = None      # 라이다 높이(m)
+        self.error = None       # 기울기를 못 정했을 때 안내
+        self._pts = np.zeros((4096, 3))
+        self._n = 0
+        self._keys = set()
+
+    @property
+    def map_pts(self):
+        return self._pts[:self._n] if self._n else None
+
+    def _blind(self, th, d):
+        if not self.a.blind:
+            return th, d
+        lo, hi = (v % 360 for v in self.a.blind)
+        t = th % 360
+        cut = (t >= lo) & (t <= hi) if lo <= hi else (t >= lo) | (t <= hi)
+        return th[~cut], d[~cut]
+
+    def _setup(self):
+        """처음 바퀴들에서 숙인 쪽 바닥까지 거리를 재서 기울기·높이를 정한다 (tilt3d.py와 같은 방법)."""
+        import types
+        import single3d
+        import tilt3d
+        a = self.a
+        r_down = tilt3d.floor_distance(self.buf, a.down, a.min_range)
+        height = a.height
+        if not np.isfinite(r_down) or r_down <= 0.2:
+            if len(self.buf) < 4 * self.WARMUP:
+                return False  # 조금 더 모아 봄
+            self.error = "숙인 쪽에서 바닥이 안 보여요 — 더 숙이거나 --down 방향을 확인하세요"
+            self.buf = self.buf[-self.WARMUP:]
+            return False
+        if a.tilt != "auto":
+            tilt = float(a.tilt)
+            if not height:
+                height = r_down * np.sin(np.radians(tilt))
+        elif a.ceiling:
+            r_up = tilt3d.floor_distance(self.buf, a.down + 180, a.min_range)
+            if not np.isfinite(r_up):
+                r_up = tilt3d.median_range(self.buf, a.down + 180, a.min_range)
+            sphi = np.clip(a.ceiling / (r_down + r_up), 0.05, 1.0) if np.isfinite(r_up) else np.nan
+            if not np.isfinite(sphi):
+                self.error = "천장이 안 보여요 — 높이(--height)를 넣어 주세요"
+                return False
+            tilt = float(np.degrees(np.arcsin(sphi)))
+            height = r_down * sphi
+        else:
+            height = height or 1.5
+            tilt = float(np.degrees(np.arcsin(np.clip(height / r_down, 0.05, 1.0))))
+        if not 5 <= tilt <= 85:
+            self.error = f"기울기가 {tilt:.0f}°로 나와 이상해요 — 높이나 --down 방향을 확인하세요"
+            self.buf = self.buf[-self.WARMUP:]
+            return False
+        self.tilt, self.height, self.error = tilt, round(float(height), 2), None
+        args = types.SimpleNamespace(down=a.down, height=self.height, voxel=a.voxel, min_range=a.min_range,
+                                     max_range=8.0, ceiling=a.ceiling)
+        self.tracker = single3d.Track3D(args, None, np.radians(tilt), live=True)
+        print(f"  3D: 기울기 {tilt:.0f}°, 라이다 높이 {self.height} m (숙인 쪽 바닥까지 {r_down:.2f} m)")
+        return True
+
+    def _add(self, cloud):
+        k = np.floor(cloud / self.a.voxel).astype(np.int64)
+        code = (k[:, 0] + 50000) * 10**10 + (k[:, 1] + 50000) * 10**5 + (k[:, 2] + 50000)
+        new = []
+        for j, c in enumerate(code.tolist()):
+            if c not in self._keys:
+                self._keys.add(c)
+                new.append(j)
+        if not new:
+            return
+        p = cloud[new]
+        while self._n + len(p) > len(self._pts):
+            grown = np.zeros((2 * len(self._pts), 3))
+            grown[:self._n] = self._pts[:self._n]
+            self._pts = grown
+        self._pts[self._n:self._n + len(p)] = p
+        self._n += len(p)
+
+    def _one(self, scan):
+        row, cloud = self.tracker.step(scan)
+        pose = np.array([row[2], row[3], np.radians(row[4])])
+        score = float(row[5])
+        self.poses.append(pose)
+        self.scores.append(score)
+        if score <= 0:
+            self.n_lost += 1
+        if cloud is not None and len(cloud):
+            self._add(cloud)
+        return pose, score
+
+    def step(self, t, th, d, i=None):
+        th, d = self._blind(np.asarray(th, float), np.asarray(d, float))
+        scan = (float(t), th, d)
+        if self.tracker is None:
+            self.buf.append(scan)
+            if len(self.buf) < self.WARMUP or not self._setup():
+                return None
+            out = None
+            for s in self.buf:
+                out = self._one(s)
+            self.buf = []
+            return out
+        return self._one(scan)
+
+
 class Live:
     """SLAM + 화면에 보낼 상태. 웹 서버 스레드와 계산 스레드가 같이 씀 (lock)"""
 
@@ -168,7 +290,7 @@ class Live:
     def _new_session(self, src_sess):
         with self.lock:
             self.sid += 1
-            self.slam = slam2d.LiveSLAM(self.slam_args)
+            self.slam = Live3D(self.a) if self.a.mode3d else slam2d.LiveSLAM(self.slam_args)
             self.src_sess = src_sess
             self.last_t = None
             self.lost_run = 0
@@ -277,7 +399,11 @@ class Live:
                 "duration": self.ctl.duration if self.a.replay else None,
                 "paused": self.ctl.paused,
                 "ended": self.ctl.ended,
+                "mode": "3d" if self.a.mode3d else "2d",
             }
+            if self.a.mode3d:
+                out.update(tilt=slam.tilt, height=slam.height, ceiling=self.a.ceiling,
+                           warmup=len(slam.buf), warmup_need=Live3D.WARMUP, error3d=slam.error)
         return out
 
 
@@ -370,6 +496,13 @@ def build_parser():
     ap.add_argument("--stdin-stop", action="store_true", help="(GUI용) 입력이 닫히면 깔끔하게 종료")
     ap.add_argument("--max-lag", type=int, default=5, help="계산이 이만큼 바퀴 밀리면 오래된 바퀴는 건너뜀")
     ap.add_argument("--min-range", type=float, default=0.30, help="이보다 가까운 점 무시(m) — 들고 있는 사람 몸")
+    ap.add_argument("--3d", dest="mode3d", action="store_true",
+                    help="실시간 3D: 라이다를 기울여 들고 걸으면 3D 점이 쌓임 (핸드폰 없이 기울기 하나로 계산)")
+    ap.add_argument("--height", type=float, help="(3D) 바닥에서 라이다까지 높이(m). 없고 --ceiling도 없으면 1.5")
+    ap.add_argument("--ceiling", type=float, help="(3D) 천장 높이(m). 넣으면 기울기·라이다 높이를 같이 계산")
+    ap.add_argument("--tilt", default="auto", help="(3D) 숙인 각도(°, 수평 기준). auto = 처음 2초로 계산")
+    ap.add_argument("--down", type=float, default=0.0, help="(3D) 아래로 숙인 쪽의 라이다 각도(°). 3D가 거꾸로면 180")
+    ap.add_argument("--voxel", type=float, default=0.05, help="(3D) 3D 점 간격(m)")
     ap.add_argument("--blind", type=float, nargs=2, metavar=("FROM", "TO"), help="무시할 라이다 각도 범위(°)")
     return ap
 
@@ -398,7 +531,9 @@ def main(argv=None):
     src.start()
     worker.start()
 
-    print("실시간 2D 지도 시작" + (f" — 재생: {a.replay}" if a.replay else f" — 파이 측정값 기다리는 중 (포트 {a.udp_port})"))
+    if a.mode3d:
+        print("실시간 3D 모드 — 라이다를 기울여 들고, 처음 2초는 그 자세로 가만히 있어 주세요 (기울기 재기)")
+    print(f"실시간 {'3D' if a.mode3d else '2D'} 지도 시작" + (f" — 재생: {a.replay}" if a.replay else f" — 파이 측정값 기다리는 중 (포트 {a.udp_port})"))
     print(f"  노트북: http://localhost:{a.port}")
     for ip in my_addresses():
         print(f"  핸드폰: http://{ip}:{a.port}")

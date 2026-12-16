@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from laptop import floor3d, map_compare, single3d, tilt3d
+from laptop import floor3d, live2d, map_compare, single3d, slam2d, tilt3d
 
 
 def state(t):
@@ -205,3 +205,36 @@ class SingleTest(unittest.TestCase):
                     if reference is None:
                         reference = result
                     self.assertEqual(reference, result)
+
+
+class LiveTest(unittest.TestCase):
+    def test_live3d_replay(self):
+        """실시간 3D: 처음 바퀴들로 기울기를 정하고, 바퀴마다 위치와 3D 점이 쌓이는지"""
+        import types
+        with tempfile.TemporaryDirectory() as d:
+            walk, _ = simulate(Path(d))
+            scans = slam2d.load_walk(str(walk))
+        a = types.SimpleNamespace(down=0.0, ceiling=None, height=1.5, tilt="auto", voxel=0.05,
+                                  min_range=0.3, blind=None)
+        live = live2d.Live3D(a)
+        outs = [live.step(t, th, dist) for t, th, dist in scans]
+        self.assertTrue(all(o is None for o in outs[:live.WARMUP - 1]))
+        self.assertIsNotNone(live.tilt)
+        self.assertTrue(10 < live.tilt < 40, live.tilt)
+        self.assertEqual(len(live.poses), len(scans))
+        self.assertGreater(len(live.map_pts), 1000)
+        z = live.map_pts[:, 2]
+        # 시험 방은 바닥 0 m, 천장 3 m
+        self.assertTrue(-0.3 < np.percentile(z, 5) and np.percentile(z, 95) < 3.4)
+
+    def test_track_uses_same_steps(self):
+        """track()은 Track3D를 바퀴마다 부른 것과 같아야 함 (실시간과 저장 결과가 같은 계산)"""
+        import types
+        with tempfile.TemporaryDirectory() as d:
+            walk, _ = simulate(Path(d))
+            scans = slam2d.load_walk(str(walk))
+        a = types.SimpleNamespace(down=0.0, height=1.5, voxel=0.04, min_range=0.3, max_range=8.0, ceiling=None)
+        _, poses = single3d.track(scans, a, None, np.radians(24))
+        tr = single3d.Track3D(a, None, np.radians(24))
+        rows = np.array([tr.step(s)[0] for s in scans])
+        np.testing.assert_allclose(rows, poses)
