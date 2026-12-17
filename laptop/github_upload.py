@@ -8,6 +8,9 @@
 - 올리는 곳: 저장소의 `recordings` 브랜치, `recordings/auto/날짜/` 폴더. main에는 올리지 않아요
   (코드는 PR로만 합치는 약속). 필요하면 나중에 PR로 main에 합쳐요.
 - 같이 올리는 것: walkNN.csv, walkNN.imu.json(폰 시간 연결), 그 폰 기록 CSV.
+  폰 기록은 깃허브에서 **라이다 이름을 따라가요**: 노트북의 phone_날짜_시각.csv → walkNN.phone.csv
+  (올릴 때만 바꿔요. 노트북의 원래 파일 이름은 그대로예요. 올라가는 .imu.json 사본은 새 이름을 가리키고,
+  원래 이름은 phone_original에 적어요.)
   그리고 `recordings/auto/목록.csv`에 한 줄 (날짜, 이름, 바퀴 수, 길이, 폰 여부).
 - 한 녹화 = 커밋 하나. 이름과 내용이 같으면 건너뛰고, 내용이 다르면 이름에 내용 식별값을 붙인 폴더에 따로 올려요.
 - 토큰은 저장소 맨 위 `github_token.txt`에 저장 (깃허브에는 안 올라감, .gitignore).
@@ -173,6 +176,25 @@ def summary(walk_path):
 
 
 # ---------------------------------------------------------------- 올리기
+def repo_names(walk_path, files, tmp):
+    """깃허브에 올릴 이름 정하기. 폰 기록은 라이다 이름을 따라간다 (ptest6.csv → ptest6.phone.csv).
+    올라가는 .imu.json 사본은 새 폰 이름을 가리키게 고쳐서 tmp 폴더에 만든다. 노트북의 원본은 안 바꾼다."""
+    walk_path = Path(walk_path)
+    stem = walk_path.stem
+    if len(files) != 3:
+        return files
+    link, phone = Path(files[1]), Path(files[2])
+    new_phone = f"{stem}.phone.csv"
+    with link.open(encoding="utf-8") as f:
+        meta = json.load(f)
+    meta["phone_original"] = phone.name
+    key = next(k for k in ("phone", "phone_file", "file") if meta.get(k))
+    meta[key] = new_phone
+    copy = Path(tmp) / link.name
+    copy.write_text(json.dumps(meta, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    return [files[0], (copy, link.name), (phone, new_phone)]
+
+
 def upload_recording(walk_path, token=None, emit=print):
     """녹화 하나(와 딸린 파일)를 커밋 하나로 올린다. 반환: 저장소 안 폴더 경로 또는 None(이미 있음)"""
     token = token or load_token()
@@ -184,7 +206,9 @@ def upload_recording(walk_path, token=None, emit=print):
     day = time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(walk_path)))
     n_scans, seconds = summary(walk_path)
     name = os.path.basename(walk_path)
-    return _publish(token, files, day, name, n_scans, round(seconds), has_phone, emit)
+    with tempfile.TemporaryDirectory() as tmp:
+        files = repo_names(walk_path, files, tmp)
+        return _publish(token, files, day, name, n_scans, round(seconds), has_phone, emit)
 
 
 def _blob(token, data):
@@ -197,16 +221,18 @@ def _remote(token, path):
 
 
 def _pieces(files):
-    """큰 파일도 메모리에 통째로 올리지 않는다. 조각 번호 순서로 이어 붙이면 원본이다."""
+    """큰 파일도 메모리에 통째로 올리지 않는다. 조각 번호 순서로 이어 붙이면 원본이다.
+    files의 항목은 경로이거나 (경로, 깃허브에 올릴 이름)이다."""
     pieces = {}
     for file in files:
-        path = Path(file)
+        path, label = file if isinstance(file, tuple) else (Path(file), Path(file).name)
+        path = Path(path)
         if path.is_symlink() or not path.is_file():
             raise UploadError(f"{path.name} 원본을 확인하세요.")
         size = path.stat().st_size
         with path.open("rb") as f:
             for i, start in enumerate(range(0, max(size, 1), MAX_BYTES), 1):
-                name = path.name if size <= MAX_BYTES else f"{path.name}.part{i:04d}"
+                name = label if size <= MAX_BYTES else f"{label}.part{i:04d}"
                 pieces[name] = (path, start, blob_sha(f.read(MAX_BYTES)))
     return pieces
 
