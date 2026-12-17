@@ -1,11 +1,15 @@
 """
 한 위치(스테이션)에서 3D 스캔 1회 — 라즈베리파이에서 실행
 
-  python rpi/scan_station.py --position 1
+  python rpi/scan_station.py --position 1 --place 교실1
 
 순서: 기울기 start_deg → end_deg 까지 step_deg 씩 모터를 돌리면서
       각 기울기에서 라이다 여러 바퀴를 찍어 한 장(slice)으로 합치고,
-      3D 좌표로 바꿔서 data/pos01.csv 로 저장. 끝나면 시작 각도로 복귀.
+      3D 좌표로 바꿔서 저장. 끝나면 시작 각도로 복귀.
+
+파일 이름은 장소_추가센서_기울기조건_날짜시간_회차.csv 로 자동이에요.
+  예: 교실1위치1_없음_스윕0-90_20261217_143022_01.csv
+  (장소 칸에 위치 번호가 붙고, 기울기조건은 스캔 범위에서 자동으로 정해져요)
 
 스캔 전 확인
   1) 장치를 시작 각도(보통 수평)에 맞춰두기 (리밋 스위치가 없어서 켤 때 위치가 기준)
@@ -24,6 +28,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from chungmi import load_config  # noqa: E402
+from chungmi import naming  # noqa: E402
 from chungmi.csvio import write_rows  # noqa: E402
 from chungmi.geometry import to_xyz  # noqa: E402
 
@@ -60,18 +65,20 @@ def sweep_angles(sw):
     return [round(start + i * step, 3) for i in range(n)]
 
 
-def out_path(out_dir, position, partial=False):
+def out_path(out_dir, place, sensor, tilt, when=None, round_no=None, partial=False):
     os.makedirs(out_dir, exist_ok=True)
-    base = f"pos{position:02d}" + ("_partial" if partial else "")
-    path = os.path.join(out_dir, base + ".csv")
-    if os.path.exists(path):  # 이전 측정 덮어쓰지 않기
-        path = os.path.join(out_dir, f"{base}_{time.strftime('%H%M%S')}.csv")
-    return path
+    base = naming.unique_name(out_dir, place, sensor, tilt, when, round_no)
+    if partial:
+        base += "_partial"
+    return os.path.join(out_dir, base + ".csv")
 
 
 def main():
     ap = argparse.ArgumentParser(description="한 위치에서 3D 스캔")
     ap.add_argument("--position", type=int, required=True, help="측정 위치 번호 (1, 2, 3 ...)")
+    ap.add_argument("--place", default=None, help="장소 (예: 교실1). 파일 이름에 위치 번호가 붙어요")
+    ap.add_argument("--sensor", default=None, help="추가센서 (없음, 폰IMU). 안 쓰면 없음")
+    ap.add_argument("--round", type=int, default=None, help="회차 (안 쓰면 같은 날 같은 조건 중 다음 번호)")
     ap.add_argument("--config", default=None)
     ap.add_argument("--sweep", type=float, nargs=3, metavar=("START", "END", "STEP"),
                     help="config의 기울기 범위 대신 사용. 예: --sweep 0 0 1 (기울기 0°에서 한 장만)")
@@ -126,7 +133,13 @@ def main():
         motor.close()
 
     if rows:
-        path = out_path(cfg["output"]["dir"], a.position, partial=not done)
+        place = a.place or naming.DEFAULT_PLACE
+        if place != naming.DEFAULT_PLACE:
+            place = f"{place}위치{a.position}"
+        else:
+            place = f"위치{a.position}"
+        tilt = naming.tilt_label_sweep(sw["start_deg"], sw["end_deg"])
+        path = out_path(cfg["output"]["dir"], place, a.sensor, tilt, round_no=a.round, partial=not done)
         write_rows(path, rows)
         print(f"저장: {path} (점 {len(rows)}개)")
         print(f"노트북으로 가져오기: scp <사용자>@<파이IP>:~/{os.path.basename(os.getcwd())}/{path} .")

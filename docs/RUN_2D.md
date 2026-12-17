@@ -61,18 +61,22 @@ mkdir data
 
 ## 3. 녹화하기 (측정할 때마다)
 
-파이에 접속한 창에서 입력해요. 이름은 녹화할 때마다 바꿔요 (`walk01`, `walk02` ...).
+파이에 접속한 창에서 입력해요. 파일 이름은 장소_추가센서_기울기조건_날짜시간_회차.csv 로 자동이에요
+(예: `교실1_폰IMU_수평_20261217_143022_01.csv`). 장소·센서·기울기만 정하면 날짜시간과 회차는 자동으로 붙어요.
 
 ```bash
 cd ~/rplidar-3d-pointcloud
 source .venv/bin/activate
-python rpi/record_2d.py --name walk01
+python rpi/record_2d.py --place 교실1 --sensor 폰IMU --tilt 수평
 ```
+
+- `--place 교실1`: 측정한 곳. `--sensor 폰IMU`: 같이 기록한 센서(없으면 생략). `--tilt 수평`: 기울기(기울였으면 `기울기30도` 등)
+- 옛 방식(`--name walk01`)도 그대로 쓸 수 있어요.
 
 1. "녹화 시작"이 뜨면 장치를 머리 위로 들고 3초 가만히 서 있어요.
 2. 보통 걸음의 절반 속도로 걸어요. 방향을 바꿀 때는 더 천천히 돌아요.
 3. 출발한 자리로 돌아와서 `Ctrl + C`를 눌러요.
-4. `저장: data/walk01.csv`가 나오면 끝이에요.
+4. `저장: data/교실1_폰IMU_수평_20261217_143022_01.csv`가 나오면 끝이에요.
 
 - 5초마다 `5.5바퀴/초 | 바퀴당 점 300개` 비슷한 줄이 나오면 정상이에요.
 - 라이다를 가슴 앞에 들면 내 몸이 뒤쪽 약 60°를 가려서 복도에서 위치를 크게 놓쳐요. 꼭 머리 위로 드세요.
@@ -83,22 +87,22 @@ python rpi/record_2d.py --name walk01
 노트북 PowerShell을 압축 푼 폴더에서 열고, 파이의 녹화 파일을 가져와서 지도를 만들어요.
 
 ```powershell
-scp bsraspberryy@192.168.137.210:~/rplidar-3d-pointcloud/data/walk01.csv data/
-python laptop/slam2d.py data/walk01.csv
+scp bsraspberryy@192.168.137.210:~/rplidar-3d-pointcloud/data/교실1_폰IMU_수평_20261217_143022_01.csv data/
+python laptop/slam2d.py data/교실1_폰IMU_수평_20261217_143022_01.csv
 ```
 
 지도 창이 뜨고, `data` 폴더에 결과 파일 3개가 생겨요.
 
 | 파일 | 내용 |
 | --- | --- |
-| `walk01_map.png` | 지도 그림 (검은 점 = 벽, 색깔 선 = 걸어간 길) |
-| `walk01_map.csv` | 지도 점 좌표 (x_m, y_m) |
-| `walk01_traj.csv` | 바퀴마다 위치 (x, y, 방향, 일치율) |
+| `교실1_폰IMU_수평_20261217_143022_01_map.png` | 지도 그림 (검은 점 = 벽, 색깔 선 = 걸어간 길) |
+| `교실1_폰IMU_수평_20261217_143022_01_map.csv` | 지도 점 좌표 (x_m, y_m) |
+| `교실1_폰IMU_수평_20261217_143022_01_traj.csv` | 바퀴마다 위치 (x, y, 방향, 일치율) |
 
 - 녹화 초반(또는 끝부분)을 빼고 싶으면 시간 구간을 정해서 만들어요 (초 단위):
-  `python laptop/slam2d.py data/walk01.csv --start 4.5 --end 43`
+  `python laptop/slam2d.py data/교실1_폰IMU_수평_20261217_143022_01.csv --start 4.5 --end 43`
 - 가슴 앞에 들고 녹화했다면 몸에 가린 각도를 빼고 다시 만들어 보세요:
-  `python laptop/slam2d.py data/walk01.csv --blind 150 210`
+  `python laptop/slam2d.py data/교실1_폰IMU_수평_20261217_143022_01.csv --blind 150 210`
 
 ## 5. 3D 만들기 (기울인 녹화가 있을 때)
 

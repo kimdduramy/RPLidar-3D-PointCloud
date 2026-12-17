@@ -32,7 +32,7 @@ config.yaml            설정 (핀 번호, 기울기 범위, 장착 치수) ← 
 run_gui.bat            [노트북] 더블클릭 → GUI (2D 지도 · 3D · 결과 보기 · 업데이트를 한 창에서)
 laptop/gui.py          [노트북] GUI 본체 (slam2d.py, tilt3d.py를 실행만 함) / gui_options.py: 옵션 칸 자동 만들기
 run_live.bat           [노트북] 더블클릭 → 실시간 2D 지도 (노트북·핸드폰 브라우저로 보기)
-rpi/record_2d.py       [파이] ① 걸으면서 측정값 녹화 → data/walkNN.csv (--live: 노트북으로도 보냄)
+rpi/record_2d.py       [파이] ① 걸으면서 측정값 녹화 → data/장소_센서_기울기_날짜시간_회차.csv (--live: 노트북으로도 보냄)
 rpi/pi_agent.py        [파이] 조종 프로그램: GUI 버튼으로 녹화 시작·끝, 파일 가져오기, 코드 업데이트 (파이가 켜지면 자동 실행)
 rpi/install_agent.sh   [파이] 조종 프로그램을 자동 실행으로 설치 (처음 한 번, GUI의 [파이 처음 설정]이 실행해 줌)
 laptop/live2d.py       [노트북] 실시간 2D 지도: 파이에서 받거나 녹화를 재생 → 웹페이지(live_view.html)
@@ -41,7 +41,7 @@ laptop/tilt3d.py       [노트북] 기울인 녹화 + 폰 센서 또는 기존 2
 laptop/single3d.py     [노트북] 기울인 녹화 한 개와 폰 센서로 걸은 경로 추정
 laptop/map_compare.py  [노트북] 같은 녹화의 보정 전후를 한 화면에서 비교 (compare.html 사용)
 laptop/quality.py      [노트북] AI 품질 검사 (2단계): 바퀴마다 규칙과 AI(IsolationForest)로 이상치를 찾고 비교
-rpi/scan_station.py    [파이] 한 위치에서 3D 스캔 → data/posNN.csv
+rpi/scan_station.py    [파이] 한 위치에서 3D 스캔 → data/장소위치_센서_스윕_날짜시간_회차.csv
 rpi/test_stepper.py    [파이] 모터만 따로 시험
 rpi/stepper.py         [파이] 28BYJ-48 제어
 laptop/view2d.py       [노트북] 2D 평면도로 빠른 확인 (ultra_simple 출력도 가능)
@@ -60,16 +60,17 @@ cad/                   톤파형 스캐너 3D 설계 (FreeCAD 매크로, 인쇄 
 ```bash
 ssh bsraspberryy@192.168.137.210
 cd rplidar-3d-pointcloud && source .venv/bin/activate
-python rpi/record_2d.py --name walk01
+python rpi/record_2d.py --place 교실1 --sensor 폰IMU --tilt 수평
 ```
-3초 가만히 → 천천히 걷기 → 출발점으로 돌아와서 `Ctrl + C` → `data/walk01.csv`
+3초 가만히 → 천천히 걷기 → 출발점으로 돌아와서 `Ctrl + C` → `data/교실1_폰IMU_수평_20261217_143022_01.csv`
+(파일 이름은 장소_추가센서_기울기조건_날짜시간_회차. 옛 `--name walk01`도 쓸 수 있어요)
 
 **노트북**
 ```bash
-scp bsraspberryy@192.168.137.210:~/rplidar-3d-pointcloud/data/walk01.csv data/
-python laptop/slam2d.py data/walk01.csv
+scp bsraspberryy@192.168.137.210:~/rplidar-3d-pointcloud/data/교실1_폰IMU_수평_20261217_143022_01.csv data/
+python laptop/slam2d.py data/교실1_폰IMU_수평_20261217_143022_01.csv
 ```
-→ `walk01_map.png`(지도 그림), `walk01_map.csv`(벽 점), `walk01_traj.csv`(걸어간 경로)
+→ `교실1_폰IMU_수평_20261217_143022_01_map.png`(지도 그림), `..._map.csv`(벽 점), `..._traj.csv`(걸어간 경로)
 
 **들고 다니는 요령 — 결과를 크게 좌우함**
 - **라이다를 머리 위로 들기 (셀카봉, 막대 등).** 가슴 앞에 들면 내 몸이 뒤쪽 약 60°를 가려요.
