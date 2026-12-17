@@ -6,6 +6,7 @@
 > 노트북에서 명령어 없이 하려면 저장소 폴더의 **`run_gui.bat`**을 더블클릭하세요.
 > **걸으면서 핸드폰으로 지도가 그려지는 걸 보려면 → [실시간 2D·3D 지도](docs/RUN_LIVE.md)** (`run_live.bat`)
 > **[스마트폰 센서 기록과 2D·3D 보정](docs/PHONE.md)** · GUI에서 업데이트 후 다시 열기 → 녹화 화면의 [센서 연결…] · [GUI 시행착오와 변경 순서](docs/LOG.md)
+> 다음에 할 일 (순서대로): [docs/TODO.md](docs/TODO.md)
 > 설계서(Claude Code용): 1단계 [통합 GUI](docs/GUI_DESIGN.md) · 2단계 [실시간 확인 + AI 품질 검사](docs/STAGE2_REALTIME_AI.md)
 > [녹화·결과 자동 기록 설정](docs/RUN_LIVE.md#녹화를-깃허브에-자동-기록-선택) · [깃허브에 올린 녹화와 결과](https://github.com/kimdduramy/RPLidar-3D-PointCloud/tree/recordings/recordings/auto) · 공개 저장소이므로 올리기 전에 실내 구조와 측정 시각을 공유해도 되는지 확인하세요.
 

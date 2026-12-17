@@ -2,6 +2,7 @@
 AI 품질 검사 (오프라인) — 녹화의 바퀴마다 "잘못 찍혔는지"를 규칙과 AI로 검사하고 비교 (노트북)
 
   python laptop/quality.py recordings/walk*.csv
+  python laptop/quality.py "data/*.csv"                # 새 이름 녹화도 됨 (결과 파일은 알아서 뺌)
   python laptop/quality.py recordings/walk05.csv --out recordings/results
 
 2단계 설계서(docs/STAGE2_REALTIME_AI.md) 6장 1번: 실시간으로 붙이기 전에, 지금까지 녹화로 먼저 해 본다.
@@ -40,8 +41,23 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
 os.environ.setdefault("MPLBACKEND", "Agg")
 import slam2d  # noqa: E402
+
+try:  # 새 이름(장소_센서_기울기_날짜시간_회차.csv)도 녹화로 알아보기
+    from chungmi import naming  # noqa: E402
+except ImportError:
+    naming = None
+
+
+def is_recording(path):
+    """걸으면서 녹화한 원본인지 (옛 walk*.csv + 새 이름, _map·_traj·_features 같은 결과는 제외)"""
+    name = os.path.basename(path)
+    if naming is not None:
+        return naming.is_walk_recording(name)
+    n = name.lower()
+    return n.startswith("walk") and n.endswith(".csv") and not n.endswith(("_map.csv", "_traj.csv", "_features.csv"))
 
 FEATURES = ["score", "n_points", "near_ratio", "speed", "turn_rate", "retry"]
 RULE = {"score": 0.35, "speed": 1.2, "turn_rate": 60.0}
@@ -198,7 +214,7 @@ def plot(name, rows, spans, thr, png):
 # ---------------------------------------------------------------- 실행
 def main(argv=None):
     ap = argparse.ArgumentParser(description="녹화의 바퀴마다 규칙과 AI(IsolationForest)로 이상치를 검사하고 비교")
-    ap.add_argument("files", nargs="+", help="녹화 파일 (walk*.csv, 여러 개 가능)")
+    ap.add_argument("files", nargs="+", help="녹화 파일 (walk*.csv 또는 장소_센서_기울기_날짜시간_회차.csv, 여러 개 가능)")
     ap.add_argument("--train", nargs="+", default=["walk10", "walk17"],
                     help="AI가 '정상'으로 배울 녹화 이름 (기본: walk10 walk17)")
     ap.add_argument("--labels", default=os.path.join(os.path.dirname(HERE), "recordings", "labels.csv"),
@@ -209,8 +225,7 @@ def main(argv=None):
     files = []
     for f in a.files:  # 윈도우 PowerShell은 *를 풀어주지 않아서 직접 풂
         hits = sorted(glob.glob(f)) if any(c in f for c in "*?[") else [f]
-        files += [h for h in hits if os.path.basename(h).lower().startswith("walk")
-                  and not h.lower().endswith(("_map.csv", "_traj.csv", "_features.csv"))]
+        files += [h for h in hits if is_recording(h)]
     if not files:
         sys.exit("녹화 파일이 없어요")
     names = {os.path.splitext(os.path.basename(f))[0]: f for f in files}
