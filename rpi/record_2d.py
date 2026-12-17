@@ -1,8 +1,12 @@
 """
 걸으면서 2D 측정값 녹화 — 라즈베리파이에서 실행
 
-  python rpi/record_2d.py --name walk01
+  python rpi/record_2d.py --place 교실1 --sensor 폰IMU --tilt 수평
   (걷기 시작 → 다 걸었으면 Ctrl + C)
+
+파일 이름은 장소_추가센서_기울기조건_날짜시간_회차.csv 로 자동이에요.
+  예: 교실1_폰IMU_수평_20261217_143022_01.csv
+옛 방식(--name walk01)도 그대로 쓸 수 있어요.
 
 파이는 측정값을 시간과 함께 저장만 하고, 지도는 노트북에서 만듦 (laptop/slam2d.py)
 
@@ -13,11 +17,11 @@
   - 가능하면 출발한 자리로 돌아와서 끝내기 (지도가 얼마나 틀어졌는지 확인 가능)
 
 실시간 지도 (노트북 화면·핸드폰으로 보기)
-  python rpi/record_2d.py --name walk01 --live
+  python rpi/record_2d.py --place 교실1 --sensor 폰IMU --tilt 수평 --live
   → 바퀴마다 측정값을 노트북(핫스팟을 켠 컴퓨터)으로도 보냄. 노트북에서 laptop/live2d.py 실행.
     와이파이가 끊겨도 녹화 파일은 지금처럼 그대로 저장됨.
 
-저장 형식 (data/walk01.csv): scan, t_s, theta_deg, dist_mm, quality
+저장 형식 (data/교실1_폰IMU_수평_20261217_143022_01.csv): scan, t_s, theta_deg, dist_mm, quality
   scan = 라이다 몇 번째 바퀴인지, t_s = 녹화 시작 후 시간(초)
 """
 import argparse
@@ -30,6 +34,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from chungmi import load_config  # noqa: E402
+from chungmi import naming  # noqa: E402
 
 
 LIVE_PORT = 5600
@@ -73,7 +78,12 @@ class LiveSender:
 
 def main():
     ap = argparse.ArgumentParser(description="걸으면서 2D 측정값 녹화")
-    ap.add_argument("--name", default=None, help="파일 이름 (기본: walk_시분초)")
+    ap.add_argument("--name", default=None,
+                    help="파일 이름 그대로 (예: walk01). 주면 --place/--sensor/--tilt보다 우선해요")
+    ap.add_argument("--place", default=None, help="장소 (예: 교실1). 안 쓰면 장소없음")
+    ap.add_argument("--sensor", default=None, help="추가센서 (없음, 폰IMU). 안 쓰면 없음")
+    ap.add_argument("--tilt", default=None, help="기울기조건 (수평, 기울기30도, 기울임). 안 쓰면 수평")
+    ap.add_argument("--round", type=int, default=None, help="회차 (안 쓰면 같은 날 같은 조건 중 다음 번호)")
     ap.add_argument("--config", default=None)
     ap.add_argument("--live", nargs="?", const="auto", metavar="노트북주소",
                     help="실시간 지도용으로 노트북에도 보내기 (주소를 안 쓰면 핫스팟 컴퓨터로 자동)")
@@ -90,11 +100,23 @@ def main():
     lid = cfg["lidar"]
     out_dir = cfg["output"]["dir"]
     os.makedirs(out_dir, exist_ok=True)
-    name = a.name or time.strftime("walk_%H%M%S")
-    path = os.path.join(out_dir, name + ".csv")
-    if os.path.exists(path):
-        path = os.path.join(out_dir, f"{name}_{time.strftime('%H%M%S')}.csv")
-        print(f"⚠ {name}.csv 가 이미 있어서 이번 녹화는 {os.path.basename(path)} 로 저장해요 (노트북으로 가져올 때 이 이름!)")
+    if a.name:
+        name = a.name
+        path = os.path.join(out_dir, name + ".csv")
+        if os.path.exists(path):
+            info = naming.parse_name(name)
+            if info is not None:  # 새 형식이면 회차를 올려서 겹치지 않게
+                name = naming.unique_name(out_dir, info["place"], info["sensor"], info["tilt"],
+                                          round_no=info["round"])
+                path = os.path.join(out_dir, name + ".csv")
+            else:
+                path = os.path.join(out_dir, f"{name}_{time.strftime('%H%M%S')}.csv")
+                name = os.path.basename(path)[:-4]
+            print(f"⚠ 이미 있어서 이번 녹화는 {os.path.basename(path)} 로 저장해요 (노트북으로 가져올 때 이 이름!)")
+    else:
+        name = naming.unique_name(out_dir, a.place, a.sensor, a.tilt, round_no=a.round)
+        path = os.path.join(out_dir, name + ".csv")
+        print(f"파일 이름: {name}.csv (장소_추가센서_기울기조건_날짜시간_회차)")
 
     from rplidar import RPLidar, RPLidarException  # 라즈베리파이에서만 필요
 

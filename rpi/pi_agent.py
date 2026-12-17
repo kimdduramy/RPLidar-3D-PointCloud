@@ -9,9 +9,10 @@
 
 노트북 GUI(실시간 지도 탭)가 http://파이주소:8100 으로 명령을 보냄
   GET  /status              녹화 중인지, 최근 출력, 녹화 파일 목록
-  POST /start?name=walk20   녹화 시작 (record_2d.py --live 보낸컴퓨터주소)
+  POST /start?name=...      녹화 시작 (record_2d.py --live 보낸컴퓨터주소)
+                            이름은 장소_추가센서_기울기조건_날짜시간_회차 (예: 교실1_폰IMU_수평_20261217_143022_01)
   POST /stop                녹화 끝 (Ctrl + C와 같음)
-  GET  /file/walk20.csv     녹화 파일 내려받기 (data/ 안의 csv만)
+  GET  /file/이름.csv       녹화 파일 내려받기 (data/ 안의 csv만)
   POST /update              git pull (인터넷 필요) → 끝나면 이 프로그램을 다시 시작
 
 녹화는 record_2d.py가 그대로 함 (파일 형식, 저장 위치 같음). 이 프로그램은 켜고 끄기만 함.
@@ -31,7 +32,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 PORT = 8100
-NAME_OK = re.compile(r"^[A-Za-z0-9_\-]{1,40}$")
+NAME_OK = re.compile(r"^[\w\-]{1,80}$", re.UNICODE)  # 한글·영어·숫자·_·- 만 (새 파일 이름도 받음)
 
 
 class Recorder:
@@ -187,7 +188,7 @@ def make_handler(rec):
             if u.path == "/start":
                 name = (q.get("name") or [""])[0] or time.strftime("walk_%H%M%S")
                 if not NAME_OK.match(name):
-                    self._json({"ok": False, "msg": "녹화 이름은 영어·숫자·_만 써 주세요 (예: walk20)"})
+                    self._json({"ok": False, "msg": "녹화 이름은 한글·영어·숫자·_·-만 써 주세요 (예: 교실1_폰IMU_수평_20261217_143022_01)"})
                     return
                 ok, msg = rec.start(name, self.client_address[0])  # 실시간 지도는 명령을 보낸 노트북으로
                 self._json({"ok": ok, "msg": msg})

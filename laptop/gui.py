@@ -8,7 +8,7 @@
   - 지도 계산은 하지 않는다. laptop/slam2d.py, laptop/tilt3d.py, laptop/live2d.py를 "실행만" 한다.
   - 실행할 때 로그 첫 줄에 실제 명령어를 찍는다 → GUI 없이도 같은 결과를 낼 수 있음 (보고서에 그대로 옮기기)
   - 옵션 칸은 각 스크립트의 build_parser()를 읽어 자동으로 만든다 (laptop/gui_options.py)
-  - 녹화 파일(walk*.csv), data/, recordings/, config.yaml은 지우거나 덮어쓰지 않는다
+  - 녹화 파일(장소_센서_기울기_날짜시간_회차.csv, walk*.csv), data/, recordings/, config.yaml은 지우거나 덮어쓰지 않는다
 
 설계서: docs/GUI_DESIGN.md
 """
@@ -45,9 +45,14 @@ import tkinter.font as tkfont
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+sys.path.insert(0, ROOT)
 import phyphox
 import github_upload  # noqa: E402
 import gui_options  # noqa: E402
+try:
+    from chungmi import naming  # noqa: E402
+except Exception:  # pyyaml이 없으면 GUI는 켜지게 (이름 규칙만 못 씀)
+    naming = None
 
 SETTINGS_PATH = os.path.join(ROOT, "gui_settings.json")
 ZIP_URL = "https://github.com/kimdduramy/rplidar-3d-pointcloud/archive/refs/heads/main.zip"
@@ -119,7 +124,9 @@ def absp(path):
 
 
 def is_recording(name):
-    """walk*.csv 녹화 파일인지 (walk03_193012.csv 포함, _map/_traj/_features 결과는 제외)"""
+    """걸으면서 녹화한 파일인지 (옛 walk*.csv + 새 장소_센서_기울기_날짜시간_회차, 결과 제외)"""
+    if naming is not None:
+        return naming.is_walk_recording(name)
     n = name.lower()
     return n.startswith("walk") and n.endswith(".csv") and not re.search(r"_(map|traj|3d|features)\.csv$", n)
 
@@ -186,6 +193,8 @@ def update_allowed(relpath):
     if any(p in ("", ".", "..") for p in parts) or ":" in parts[0]:
         return False
     if fnmatch(parts[-1].lower(), "walk*.csv"):  # 녹화 파일은 어디에 있든 안 건드림
+        return False
+    if naming is not None and naming.is_any_recording(parts[-1]):  # 새 이름 녹화도 안 건드림
         return False
     if len(parts) > 1:
         return parts[0] in UPDATE_DIRS
@@ -1151,9 +1160,19 @@ class App:
 
         self.rec_bar_pi = ttk.Frame(mapf, padding=(0, 8))
         self.rec_bar_pi.grid(row=1, column=0, sticky="we")
-        ttk.Label(self.rec_bar_pi, text="녹화 이름").pack(side="left")
-        self.live_name = tk.StringVar(value="walk20")
-        ttk.Entry(self.rec_bar_pi, textvariable=self.live_name, width=12, font=self.bold_font).pack(side="left", padx=6)
+        # 파일 이름 = 장소_추가센서_기울기조건_날짜시간_회차 (날짜시간·회차는 자동)
+        ttk.Label(self.rec_bar_pi, text="장소").pack(side="left")
+        self.rec_place = tk.StringVar(value="")
+        ttk.Entry(self.rec_bar_pi, textvariable=self.rec_place, width=10).pack(side="left", padx=(2, 6))
+        ttk.Label(self.rec_bar_pi, text="추가센서").pack(side="left")
+        self.rec_sensor = tk.StringVar(value="없음")
+        ttk.Combobox(self.rec_bar_pi, textvariable=self.rec_sensor, values=["없음", "폰IMU"],
+                     width=7, state="readonly").pack(side="left", padx=(2, 6))
+        ttk.Label(self.rec_bar_pi, text="기울기").pack(side="left")
+        self.rec_tilt = tk.StringVar(value="수평")
+        ttk.Combobox(self.rec_bar_pi, textvariable=self.rec_tilt,
+                     values=["수평", "기울기30도", "기울기65도", "기울임"],
+                     width=10, state="readonly").pack(side="left", padx=(2, 6))
         self.pi_start_btn = ttk.Button(self.rec_bar_pi, text="●  녹화 시작", style="Big.TButton", command=self.pi_start,
                                        state="disabled")
         self.pi_start_btn.pack(side="left", padx=(6, 0))
@@ -1162,6 +1181,13 @@ class App:
         self.pi_stop_btn.pack(side="left", padx=8)
         self.pi_state = ttk.Label(self.rec_bar_pi, text="", font=self.big_font, foreground="#777")
         self.pi_state.pack(side="left", padx=8)
+        self.rec_name_row = ttk.Frame(mapf, padding=(0, 0))
+        self.rec_name_row.grid(row=2, column=0, sticky="we")
+        ttk.Label(self.rec_name_row, text="파일 이름").pack(side="left")
+        self.live_name = tk.StringVar(value="")
+        ttk.Entry(self.rec_name_row, textvariable=self.live_name, width=52, font=self.bold_font).pack(side="left", padx=6)
+        ttk.Label(self.rec_name_row, text="직접 고쳐도 돼요 (예: walk20)",
+                  foreground="#777").pack(side="left")
 
         self.rec_bar_rp = ttk.Frame(mapf, padding=(0, 8))
         self.rec_bar_rp.grid(row=1, column=0, sticky="we")
@@ -1252,6 +1278,12 @@ class App:
 
         self.live_picmd = tk.StringVar()
         self.live_name.trace_add("write", lambda *_: self._update_picmd())
+        self._rec_manual = False
+        self._rec_setting = False
+        self.live_name.trace_add("write", lambda *_: (not self._rec_setting) and setattr(self, "_rec_manual", True))
+        for _v in (self.rec_place, self.rec_sensor, self.rec_tilt):
+            _v.trace_add("write", lambda *_: self._refresh_rec_name())
+        self._refresh_rec_name()
         self._update_picmd()
         self.pi_since = 0
         self.pi_note = ""
@@ -1907,9 +1939,11 @@ class App:
             self.pi_state.configure(text="녹화 준비됨", foreground="#1b7a1b")
 
     def pi_start(self):
+        if not self._rec_manual and naming is not None:
+            self._refresh_rec_name()  # 시작 누른 시각으로 날짜시간·회차를 다시 정함
         name = self.live_name.get().strip()
-        if not re.match(r"^[A-Za-z0-9_\-]{1,40}$", name):
-            messagebox.showwarning("녹화 이름", "녹화 이름은 영어·숫자·_만 써 주세요 (예: walk20).", parent=self.root)
+        if not re.match(r"^[\w\-]{1,80}$", name, re.UNICODE):
+            messagebox.showwarning("녹화 이름", "녹화 이름은 한글·영어·숫자·_·-만 써 주세요 (예: 교실1_폰IMU_수평_20261217_143022_01).", parent=self.root)
             return
         with_phone = self.phone_stop and not self.phone_stop.is_set()
         if with_phone:
@@ -1947,7 +1981,7 @@ class App:
         self.pi_start_btn.configure(state="disabled")
         self.pi_state.configure(text="녹화 시작하는 중…", foreground="#b05000")
         self.log(f"[파이] 녹화 시작 요청: {name}", "cmd")
-        self._bg(lambda: self._pi_call("POST", f"/start?name={name}", timeout=8), self._pi_started)
+        self._bg(lambda: self._pi_call("POST", f"/start?name={urllib.parse.quote(name)}", timeout=8), self._pi_started)
 
     def _pi_started(self, res):
         self.pi_busy = False
@@ -1975,9 +2009,12 @@ class App:
             messagebox.showwarning("녹화 끝", f"녹화를 끝내지 못했어요: {msg}", parent=self.root)
             return
         name = res.get("last_saved")
-        m = re.match(r"^(.*?)(\d+)$", self.live_name.get().strip())
-        if m:  # walk20 → walk21
-            self.live_name.set(f"{m.group(1)}{int(m.group(2)) + 1:0{len(m.group(2))}d}")
+        if naming is not None and naming.parse_name(self.live_name.get().strip()):
+            self._refresh_rec_name()  # 다음 녹화는 회차+1, 날짜시간은 그때 다시 정함
+        else:
+            m = re.match(r"^(.*?)(\d+)$", self.live_name.get().strip())
+            if m:  # walk20 → walk21 (옛 이름)
+                self.live_name.set(f"{m.group(1)}{int(m.group(2)) + 1:0{len(m.group(2))}d}")
         if not name:
             self.pi_busy = False
             self.log("파이에서 저장된 파일 이름을 못 찾았어요 — [파이 녹화 파일 가져오기…]로 가져오세요", "warn")
@@ -1986,7 +2023,7 @@ class App:
         self.pair_phone = None
 
     def pi_download(self, name, after=None, pairing=None):
-        if not re.fullmatch(r"[A-Za-z0-9_-]+[.]csv", name):
+        if not re.fullmatch(r"[\w\-]+[.]csv", name, re.UNICODE):
             self.pi_busy = False
             self.log("파이 녹화 파일 이름을 확인해 주세요.", "err")
             return
@@ -2247,6 +2284,23 @@ class App:
         subprocess.Popen(f"cmd /k chcp 65001 >nul & {sshcmd}",
                          creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
 
+    def _refresh_rec_name(self):
+        """장소·센서·기울기 칸으로 파일 이름을 다시 만든다 (날짜시간은 지금, 회차는 다음 번호)."""
+        if naming is None:
+            return
+        self._rec_manual = False
+        when = time.localtime()
+        # 노트북 data/에 이미 있는 같은 조건 녹화를 보고 다음 회차를 정한다 (파이에만 있는 건 파이에서 올려줌)
+        n = naming.next_round(os.path.join(ROOT, "data"), self.rec_place.get(),
+                              self.rec_sensor.get(), self.rec_tilt.get(), when)
+        name = naming.make_name(self.rec_place.get(), self.rec_sensor.get(),
+                                self.rec_tilt.get(), when, n)
+        self._rec_setting = True
+        try:
+            self.live_name.set(name)
+        finally:
+            self._rec_setting = False
+
     def _update_picmd(self):
         name = self.live_name.get().strip() or "walk20"
         self.live_picmd.set(f"cd ~/{PI_REPO} && source .venv/bin/activate && python rpi/record_2d.py --name {name} --live")
@@ -2269,6 +2323,10 @@ class App:
             self.view_bar.pack(side="right")
         (self.rec_bar_rp if live else self.rec_bar_pi).grid_remove()
         (self.rec_bar_pi if live else self.rec_bar_rp).grid()
+        if live:
+            self.rec_name_row.grid()
+        else:
+            self.rec_name_row.grid_remove()
         if live:
             steps = ("순서\n"
                      "1. 왼쪽 위 파이 칸이 '● 파이 연결됨'인지 확인\n"
@@ -2535,7 +2593,7 @@ class App:
                   foreground="#555").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
         self.file2d = tk.StringVar()
         self._file_row(f, 1, "녹화 파일", self.file2d, self._recordings,
-                       [("녹화 파일", "walk*.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")], self._picked_2d)
+                       [("녹화 파일", "*.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")], self._picked_2d)
 
         opts = self.opts["2d"]
         main = [o for o in opts if o["dest"] in MAIN_OPTIONS["2d"]]
@@ -2585,7 +2643,7 @@ class App:
     def run_2d(self, compare=False):
         p = self.file2d.get().strip()
         if not p or not os.path.isfile(absp(p)):
-            messagebox.showwarning("녹화 파일", "녹화 파일을 골라 주세요 (walk*.csv).", parent=self.root)
+            messagebox.showwarning("녹화 파일", "녹화 파일을 골라 주세요 (장소_센서_기울기_날짜시간_회차.csv 또는 walk*.csv).", parent=self.root)
             return
         try:
             args = self.form2d_main.args() + self.form2d_adv.args() + self._imu_args("2d", p)
@@ -2631,7 +2689,7 @@ class App:
         self.file3d = tk.StringVar()
         self.poses3d = tk.StringVar()
         self._file_row(f, 1, "기울인 녹화", self.file3d, self._recordings,
-                       [("녹화 파일", "walk*.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")], self._picked_3d)
+                       [("녹화 파일", "*.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")], self._picked_3d)
         self.route_box = ttk.Frame(f)
         self.route_box.grid(row=2, column=0, columnspan=3, sticky="we")
         self.route_box.columnconfigure(1, weight=1)
@@ -3099,10 +3157,20 @@ class App:
         if tl.get("mode") in ("live", "replay"):
             self.live_mode.set(tl["mode"])
             self._mode_prev = tl["mode"]
-        for key, var in (("name", self.live_name), ("file", self.live_file), ("speed", self.live_speed),
+        for key, var in (("file", self.live_file), ("speed", self.live_speed),
                          ("pi_host", self.pi_host), ("pi_user", self.pi_user)):
             if tl.get(key):
                 var.set(tl[key])
+        if tl.get("place") is not None or tl.get("sensor") is not None or tl.get("tilt") is not None:
+            # 새 칸이 저장돼 있으면 그걸로 새 이름을 만든다 (날짜시간은 지금으로 다시 정함)
+            if tl.get("place") is not None:
+                self.rec_place.set(tl["place"])
+            if tl.get("sensor") in ("없음", "폰IMU"):
+                self.rec_sensor.set(tl["sensor"])
+            if tl.get("tilt"):
+                self.rec_tilt.set(tl["tilt"])
+        elif tl.get("name"):
+            self.live_name.set(tl["name"])  # 옛 이름(walk20 등)은 그대로
         self.live_loop.set(tl.get("loop", True))
         for v, val in zip(self.live_blind, tl.get("blind") or ["", ""]):
             v.set(val)
@@ -3147,6 +3215,7 @@ class App:
         s["live"] = {"mode": self.live_mode.get(), "name": self.live_name.get(), "file": self.live_file.get(),
                      "speed": self.live_speed.get(), "loop": self.live_loop.get(),
                      "pi_host": self.pi_host.get(), "pi_user": self.pi_user.get(),
+                     "place": self.rec_place.get(), "sensor": self.rec_sensor.get(), "tilt": self.rec_tilt.get(),
                      "blind": [v.get() for v in self.live_blind], "kind": self.live_kind.get(),
                      "ceiling": self.live_ceiling.get(), "height": self.live_height.get(),
                      "down180": self.live_down180.get()}
