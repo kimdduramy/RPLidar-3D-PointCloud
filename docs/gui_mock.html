@@ -228,7 +228,6 @@
     <section id="home" class="page on">
       <div class="head">
         <h2>녹화 파일</h2>
-        <span class="hint">녹화를 고르면 그 파일로 할 수 있는 일이 오른쪽에 나와요.</span>
         <button class="btn big" type="button" data-nav="record" style="margin-left:auto">●&nbsp;&nbsp;새 녹화 시작</button>
       </div>
 
@@ -270,9 +269,9 @@
               </div>
             </fieldset>
 
-            <fieldset class="card">
+            <fieldset class="card" id="hPhoneCard" hidden>
               <legend>핸드폰 보정 · 선택</legend>
-              <div id="hPhoneState">이 녹화와 같이 기록한 폰 센서가 없어요. 없어도 지도는 만들 수 있어요.</div>
+              <div id="hPhoneState">같이 기록한 폰 센서가 연결돼 있어요. 2D·3D 화면에서 보정을 고를 수 있어요.</div>
             </fieldset>
 
             <div class="btnrow"><button class="btn" type="button">폴더에서 보기</button></div>
@@ -366,7 +365,7 @@
           <div class="filerow name" id="nameRow">
             <label>파일 이름</label>
             <input class="field" value="교실1_폰IMU_수평_20261218_143022_01">
-            <span class="hint">직접 고쳐도 돼요 (예: walk20)</span>
+            <span class="hint">직접 고쳐도 돼요</span>
           </div>
         </div>
 
@@ -376,7 +375,6 @@
             <div class="hint">[■ 녹화 끝]을 누르면 녹화 파일이 노트북 data/ 로 저절로 들어와요.</div>
             <button class="btn" type="button" style="width:100%;margin-top:8px" disabled>깨끗한 2D 지도 만들기</button>
             <button class="btn" type="button" style="width:100%;margin-top:6px" disabled>한 번 걸은 녹화로 3D 만들기</button>
-            <button class="btn" type="button" style="width:100%;margin-top:6px" disabled>파이에 있는 다른 녹화 가져오기…</button>
           </fieldset>
 
           <fieldset class="card" id="liveRpCard" hidden>
@@ -404,9 +402,8 @@
           </fieldset>
 
           <div class="steps hint" id="steps">순서
-1. 왼쪽 위 파이 칸이 '● 파이 연결됨'인지 확인
-2. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지
-3. [■ 녹화 끝] → 파일이 저절로 들어와요
+1. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지
+2. [■ 녹화 끝]
 
 와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요.</div>
 
@@ -436,7 +433,7 @@
 
           <!-- ---------- 2D ---------- -->
           <div id="tab2d" class="tabpage on">
-            <div class="hint intro">수평으로 들고 걸은 녹화로 2D 지도와 걸어간 경로를 만들어요 (laptop/slam2d.py).</div>
+            <div class="hint intro">아래 칸은 모두 비워도 돼요.</div>
 
             <div class="filerow">
               <label class="b">녹화 파일</label>
@@ -451,18 +448,18 @@
 
             <div class="optrow">
               <label>시작 시각 (초)</label><input class="field" style="width:120px">
-              <span class="hint">녹화 초반을 뺄 때. 비워도 돼요</span>
+              <span class="hint">녹화 초반을 뺄 때</span>
             </div>
             <div class="optrow">
               <label>끝 시각 (초)</label><input class="field" style="width:120px">
-              <span class="hint">비워도 돼요</span>
+              <span class="hint"></span>
             </div>
             <div class="optrow">
               <label>몸에 가린 각도 (°)</label>
               <div style="display:flex;align-items:center;gap:4px">
                 <input class="field" style="width:56px"><span>~</span><input class="field" style="width:56px">
               </div>
-              <span class="hint">가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요</span>
+              <span class="hint">가슴 앞에 들었을 때 예: 150, 210</span>
             </div>
 
             <fieldset class="card">
@@ -560,8 +557,8 @@
 
             <fieldset class="card">
               <legend>아래로 숙인 쪽</legend>
-              <label class="radio block"><input type="radio" name="down3d" value="0" checked> 라이다 0° 표시(삼각형) 쪽&nbsp; (--down 0)</label>
-              <label class="radio block"><input type="radio" name="down3d" value="180"> 반대쪽&nbsp; (--down 180)</label>
+              <label class="radio block"><input type="radio" name="down3d" value="0" checked> 라이다 0° 표시(삼각형) 쪽</label>
+              <label class="radio block"><input type="radio" name="down3d" value="180"> 반대쪽</label>
               <div class="hint" style="margin-top:2px">라이다 본체의 삼각형을 기준으로 골라요. 폰·태블릿은 자동 감지해요.</div>
             </fieldset>
 
@@ -674,7 +671,7 @@
   <div class="logbar">
     <button class="btn" type="button" id="logToggle">실행 기록 펼치기</button>
     <span class="last" id="logbarLast">✔ walk18_single_3d.html 저장</span>
-    <button class="btn" type="button" id="logClear">로그 지우기</button>
+    <button class="btn" type="button" id="logClear" hidden>로그 지우기</button>
   </div>
 
   <div id="toast"></div>
@@ -794,9 +791,7 @@
       t.className = "state";
     }
 
-    $("#hPhoneState").textContent = r.imu
-      ? "같이 기록한 폰 센서가 연결돼 있어요. 2D·3D 화면에서 보정을 고를 수 있어요."
-      : "이 녹화와 같이 기록한 폰 센서가 없어요. 없어도 지도는 만들 수 있어요.";
+    $("#hPhoneCard").hidden = !r.imu;
 
     $("#h2dOpen").disabled = !r.map;
     $("#h3dOpen").disabled = !r.three;
@@ -894,8 +889,8 @@
     $("#liveState").className = "state ok";
 
     $("#steps").textContent = live
-      ? "순서\n1. 왼쪽 위 파이 칸이 '● 파이 연결됨'인지 확인\n2. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지\n3. [■ 녹화 끝] → 파일이 저절로 들어와요\n\n와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요."
-      : "순서\n1. 재생할 녹화 고르기 (walk17이 가장 잘 된 녹화)\n2. [▶ 재생 시작]\n3. [일시정지]로 멈추고, 시간 막대를 끌어 원하는 순간으로 가요\n4. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작\n\n녹화 목록의 [▶ 시간 순서로 다시 보기]를 눌러도 여기로 와요.";
+      ? "순서\n1. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지\n2. [■ 녹화 끝]\n\n와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요."
+      : "순서\n1. 재생할 녹화 고르기 (walk17이 가장 잘 된 녹화)\n2. [▶ 재생 시작]\n3. [일시정지]로 멈추고, 시간 막대를 끌어 원하는 순간으로 가요\n4. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작";
 
     updateMapText();
     requestAnimationFrame(function () { drawLive($("#mapCv")); });
@@ -983,6 +978,7 @@
     var box = $("#logbox");
     var open = box.hidden;
     box.hidden = !open;
+    $("#logClear").hidden = !open;
     $("#logToggle").textContent = open ? "실행 기록 접기" : "실행 기록 펼치기";
   }
 
