@@ -139,8 +139,15 @@ class UploadTest(unittest.TestCase):
         self.assertIn("연결됨", gu.check("good"))
         folder = gu.upload_recording(self.walk, "good", self.log.append)
         files = self.fake.files(gu.BRANCH)
-        for name in ("walk20.csv", "walk20.imu.json", "phone_1.csv"):
+        for name in ("walk20.csv", "walk20.imu.json", "walk20.phone.csv"):  # 폰 기록은 라이다 이름을 따라감
             self.assertIn(f"{folder}/{name}", files)
+        self.assertNotIn(f"{folder}/phone_1.csv", files)
+        meta = json.loads(self.fake.blobs[files[f"{folder}/walk20.imu.json"]])
+        self.assertEqual((meta["phone"], meta["phone_original"], meta["matched"]), ("walk20.phone.csv", "phone_1.csv", 5))
+        self.assertIn(b"gyro", self.fake.blobs[files[f"{folder}/walk20.phone.csv"]])  # 내용은 그대로
+        with open(self.walk.replace(".csv", ".imu.json"), encoding="utf-8") as f:  # 노트북 원본은 안 바뀜
+            self.assertEqual(json.load(f)["phone"], "phone_1.csv")
+        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(self.walk), "phone", "phone_1.csv")))
         index = self.fake.blobs[files[gu.INDEX]].decode()
         self.assertIn("walk20.csv,30,4,있음", index)
         self.assertEqual(self.fake.files("main"), self.fake.trees[self.fake.commits[self.fake.refs["main"]]["tree"]])
