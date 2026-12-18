@@ -1,0 +1,1540 @@
+<!DOCTYPE html>
+<!--
+  청미프 라이다 도구 — 화면 미리보기 (기능 없음)
+  laptop/gui.py 의 실제 화면(글·버튼·배치·색)을 그대로 옮긴 HTML 목업이에요.
+  화면 이동·접기/펼치기·선택만 되고, 계산·녹화·파일 열기는 하지 않아요(버튼을 누르면 안내만 떠요).
+  태블릿 브라우저에서 열어 보려고 만들었어요.  2026-12-18
+-->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f0f0f0">
+<title>청미프 라이다 도구 — 화면 미리보기</title>
+<style>
+  :root{
+    --bg:#f0f0f0; --ink:#1a1a1a; --hint:#666; --blue:#1a4fa0; --ok:#1b7a1b; --warn:#b05000;
+    --err:#c00000; --border:#adadad; --line:#d9d9d9;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{-webkit-tap-highlight-color:transparent}
+  button,input,select,label{touch-action:manipulation}
+  .btn,.tool,.tvrow{user-select:none;-webkit-user-select:none}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);overflow:hidden;
+    font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;font-size:13px;
+  }
+  [hidden]{display:none !important}
+  #app{display:flex;flex-direction:column;height:100%}
+
+  /* ---------- 위쪽 제목 줄 ---------- */
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid #dcdcdc}
+  header .title{font-size:17px;font-weight:700}
+  .hdr-pi{color:var(--ok);font-size:12.5px;white-space:nowrap}
+  .hdr-phone{color:#666;font-size:12.5px;white-space:nowrap}
+  header .right{margin-left:auto;display:flex;align-items:center;gap:6px}
+  header .statusmsg{color:var(--warn);font-weight:700;margin-right:8px}
+
+  main{position:relative;flex:1;min-height:0}
+  .page{position:absolute;inset:0;display:none;flex-direction:column;overflow:auto;padding:10px 12px 0}
+  .page.on{display:flex}
+
+  /* ---------- 버튼·입력칸 (ttk 느낌) ---------- */
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;height:27px;padding:0 11px;
+    border:1px solid var(--border);border-radius:4px;background:linear-gradient(#fdfdfd,#ececec);
+    box-shadow:inset 0 0 0 1px #fff;color:var(--ink);font:inherit;white-space:nowrap;cursor:default;
+  }
+  .btn:hover{background:linear-gradient(#f4fafe,#dcecfb);border-color:#7eb4ea}
+  .btn:active{background:#dcdcdc;box-shadow:inset 0 1px 2px rgba(0,0,0,.18)}
+  .btn:disabled{color:#9a9a9a;background:#f3f3f3;border-color:#d2d2d2;box-shadow:none}
+  .btn.big{height:34px;padding:0 16px;font-weight:700}
+  .btn.run{height:32px;padding:0 18px;font-weight:700}
+  .tool{
+    height:29px;padding:0 13px;border:1px solid var(--border);border-radius:4px;
+    background:linear-gradient(#fdfdfd,#ececec);font:inherit;font-weight:700;color:#333;cursor:default;
+  }
+  .tool.on{background:linear-gradient(#dedede,#cfcfcf);border-color:#9a9a9a;color:#111;box-shadow:inset 0 1px 2px rgba(0,0,0,.16)}
+  .tool:hover{border-color:#7eb4ea}
+
+  .field{height:25px;border:1px solid #a8a8a8;border-radius:2px;background:#fff;padding:0 6px;font:inherit;color:#111;min-width:0}
+  .field:focus{outline:2px solid #cfe8fc;outline-offset:-1px;border-color:#0078d7}
+  .field:disabled{background:#f0f0f0;color:#8f8f8f;border-color:#c8c8c8}
+  select.field{padding:0 2px 0 4px}
+  input[type=checkbox]{width:15px;height:15px;margin:0 6px 0 0;vertical-align:-2px;accent-color:#0078d7}
+  input[type=radio]{width:15px;height:15px;margin:0 6px 0 0;vertical-align:-2px;accent-color:#0078d7}
+  .chk{display:inline-flex;align-items:center;white-space:nowrap}
+  .radio{display:inline-flex;align-items:center;white-space:nowrap;margin:2px 12px 2px 0}
+  .radio.block{display:flex;margin:3px 0}
+  input[type=range]{accent-color:#0078d7;height:20px}
+
+  /* ---------- 카드·안내 글 ---------- */
+  fieldset.card{border:1px solid #d3d3d3;border-radius:6px;padding:5px 12px 10px;margin:10px 0 0;min-width:0}
+  fieldset.card>legend{color:var(--blue);font-weight:700;padding:0 5px}
+  fieldset.tile{margin:0}
+  .hint{color:var(--hint);line-height:1.5}
+  .state{font-weight:700}
+  .state.ok{color:var(--ok)}
+  .state.off{color:#777}
+  .state.bad{color:var(--err)}
+  .b{font-weight:700}
+
+  /* ---------- 첫 화면: 녹화 목록 ---------- */
+  .head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+  .head h2{font-size:17px;margin:0}
+  .split{display:grid;grid-template-columns:340px minmax(0,1fr);gap:18px;flex:1;min-height:0}
+  .leftcol{display:flex;flex-direction:column;min-height:0}
+  .tv{flex:1;min-height:0;display:flex;flex-direction:column;background:#fff;border:1px solid #d0d0d0;border-radius:3px;overflow:hidden}
+  .tvhead,.tvrow{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:8px;padding:0 8px;align-items:center}
+  .tvhead{height:31px;background:#f7f7f7;border-bottom:1px solid #e2e2e2;font-weight:700;font-size:12.5px;color:#333}
+  .tvbody{flex:1;overflow:auto}
+  .tvrow{height:34px;font-size:12.5px;border-bottom:1px solid #f4f4f4;cursor:default;white-space:nowrap}
+  .tvrow>span{overflow:hidden;text-overflow:ellipsis}
+  .tvrow:hover{background:#eef6fe}
+  .tvrow.sel{background:#0078d7;color:#fff}
+  .tvrow.rec{color:var(--err);font-weight:700}
+  .leftbtns{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px 0}
+  .leftbtns .span2{grid-column:1/-1}
+  .detail{display:grid;grid-template-columns:minmax(280px,1fr) minmax(270px,1.05fr);gap:16px;min-height:0}
+  .detail .info{overflow:auto;min-height:0;padding-right:4px}
+  .detail h3{font-size:23px;line-height:1.25;margin:0;font-weight:700;word-break:break-all}
+  .detail .sub{color:#666;margin:3px 0 7px}
+  .detail .info>.btn{margin-bottom:4px}
+  .card .state{margin:2px 0}
+  .btnrow{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+
+  /* ---------- 미리보기 칸 ---------- */
+  .pvbody{display:flex;flex-direction:column;min-height:0;background:#fff;border:1px solid #e2e2e2;border-radius:4px;padding:6px}
+  .detail>.pvbody{height:100%}
+  .pvhead{flex:none;padding:0 2px}
+  .pvsum{font-weight:700;font-size:13px;white-space:pre-line;line-height:1.5}
+  .pvhint{color:#555;white-space:pre-line;line-height:1.45;font-size:12.5px}
+  .pvcap{color:#777;font-size:12px;margin:2px 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pvcv{position:relative;flex:1;min-height:150px}
+  .pvcv canvas{position:absolute;inset:0;width:100%;height:100%}
+  .pvtext{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
+    color:#777;padding:22px;white-space:pre-line;line-height:1.65;background:#fff;font-size:12.5px;
+  }
+
+  /* ---------- 녹화 화면 ---------- */
+  .rec-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+  .rec-top .lab{color:#555;margin-left:12px}
+  .viewbar{display:flex;align-items:center;gap:6px;margin-left:auto}
+  .tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:8px}
+  .tiles .state{margin-bottom:2px}
+  .urlrow{display:flex;gap:4px;margin-top:4px}
+  .urlrow .field{flex:1;min-width:0}
+  .rec-main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px;flex:1;min-height:0}
+  .mapcol{display:flex;flex-direction:column;min-height:0}
+  .mapwrap{position:relative;flex:1;min-height:200px;background:#15181D;border:1px solid #d0d0d0}
+  .mapwrap canvas{position:absolute;inset:0;width:100%;height:100%}
+  .mapstatus{position:absolute;left:16px;top:10px;pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,.65)}
+  .mapstatus .m{font-size:17px;font-weight:700;color:#7BD88F}
+  .mapstatus .s{font-size:12px;color:#C9CED6;margin-top:3px}
+  .recbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0 2px}
+  .recbar input.field{width:84px}
+  .recbar select.field{width:96px}
+  .recbar .state{margin-left:2px}
+  .filerow.name{margin-top:2px}
+  .filerow.name .field{flex:1;min-width:120px}
+  .side{overflow:auto;min-height:0;padding-right:2px}
+  .side .card{margin-top:8px;margin-bottom:0}
+  .side .card:first-child{margin-top:0}
+  .steps{white-space:pre-line;margin-top:12px;line-height:1.55}
+
+  /* ---------- 작업 화면 (2D·3D·결과·센서) ---------- */
+  #work{padding:8px 12px 0}
+  .workbar{display:flex;align-items:center;gap:12px;margin-bottom:8px;flex:none}
+  .workbar h2{font-size:17px;margin:0}
+  .workgrid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(280px,1fr);gap:16px;flex:1;min-height:0}
+  .formcol{overflow:auto;min-height:0;padding-right:6px}
+  .tabpage{display:none;flex-direction:column}
+  .tabpage.on{display:flex}
+  .intro{margin:0 0 8px}
+  .filerow{display:grid;grid-template-columns:112px minmax(0,1fr) auto;gap:8px;align-items:center;margin:4px 0}
+  .filerow>label{align-self:center}
+  .optrow{display:grid;grid-template-columns:112px 152px minmax(0,1fr);gap:8px;align-items:center;margin:4px 0}
+  .optrow .hint{font-size:12.5px;line-height:1.35}
+  .formrow{display:grid;grid-template-columns:112px minmax(0,1fr) auto;gap:8px;align-items:center;margin:4px 0}
+  .adv{margin-top:10px;flex:none}
+  .advhead{background:none;border:0;color:var(--blue);font:inherit;font-weight:700;padding:4px 0;cursor:default;text-align:left}
+  .advbody{padding:2px 0 6px 2px;border-top:1px dashed #dcdcdc;margin-top:2px}
+  .runrow{margin:12px 0 14px}
+  .previewcol{display:flex;flex-direction:column;min-height:0}
+  .previewcol .card{flex:1;display:flex;flex-direction:column;min-height:0;margin:0;padding:4px 6px 6px}
+  .previewcol .card>legend{padding:0 5px}
+  .previewcol .pvbody{border:0;flex:1;padding:4px;min-height:0}
+
+  /* 결과 표 */
+  .resbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0}
+  table.res{width:100%;border-collapse:collapse;background:#fff;border:1px solid #d0d0d0}
+  table.res th{background:#f7f7f7;text-align:left;font-weight:700;font-size:12.5px;padding:6px 8px;border-bottom:1px solid #e2e2e2}
+  table.res td{padding:6px 8px;border-bottom:1px solid #f2f2f2;font-size:12.5px}
+  table.res tr:hover td{background:#eef6fe}
+  .ghlink{color:var(--blue);text-decoration:none}
+  .ghlink:hover{text-decoration:underline}
+
+  /* ---------- 실행 기록 ---------- */
+  .logbar{display:flex;align-items:center;gap:10px;padding:5px 12px;border-top:1px solid #ddd;background:#f0f0f0;flex:none}
+  .logbar .last{flex:1;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
+  .logbox{height:168px;overflow:auto;background:#fff;border-top:1px solid #ddd;padding:6px 12px;flex:none;
+    font:12px/1.6 "D2Coding","Consolas",monospace;white-space:pre-wrap}
+  .logbox .cmd{color:#1a4fa0;font-weight:700}
+  .logbox .warn{background:#fff3b0}
+  .logbox .err{color:var(--err)}
+  .logbox .ok{color:var(--ok)}
+
+  /* ---------- 안내 말풍선 ---------- */
+  #toast{
+    position:fixed;left:50%;bottom:56px;transform:translateX(-50%) translateY(8px);
+    background:rgba(28,33,43,.93);color:#fff;padding:8px 15px;border-radius:8px;font-size:13px;
+    opacity:0;transition:opacity .18s,transform .18s;pointer-events:none;z-index:50;max-width:90%;text-align:center;
+  }
+  #toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  /* ---------- 좁은 화면(세로 태블릿·폰) ---------- */
+  @media (max-width:980px){
+    .split{grid-template-columns:1fr;grid-template-rows:300px minmax(0,1fr);gap:12px}
+    .detail{grid-template-columns:1fr;grid-template-rows:auto minmax(250px,1fr);gap:12px}
+    .detail .info{overflow:visible}
+    .detail>.pvbody{min-height:250px}
+    .workgrid{grid-template-columns:1fr;grid-template-rows:minmax(240px,1fr) minmax(230px,1fr);gap:10px}
+    .rec-main{grid-template-columns:1fr;grid-template-rows:minmax(320px,1fr) auto;gap:8px}
+    .tiles{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+    .page{overflow:auto}
+    .mapwrap{min-height:300px}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ================= 위쪽 제목 줄 ================= -->
+  <header>
+    <div class="title">청미프 라이다 도구</div>
+    <div class="hdr-pi" id="hdrPi">● 파이 연결됨</div>
+    <div class="hdr-phone">○ 핸드폰 센서 안 씀</div>
+    <div class="right">
+      <span class="statusmsg"></span>
+      <button class="btn" type="button">처음 설정…</button>
+      <button class="btn" type="button">업데이트</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ================= 첫 화면: 녹화 목록 ================= -->
+    <section id="home" class="page on">
+      <div class="head">
+        <h2>녹화 파일</h2>
+        <button class="btn big" type="button" data-nav="record" style="margin-left:auto">●&nbsp;&nbsp;새 녹화 시작</button>
+      </div>
+
+      <div class="split">
+        <div class="leftcol">
+          <div class="tv">
+            <div class="tvhead"><span>이름</span><span>만든 것</span></div>
+            <div class="tvbody" id="recList"></div>
+          </div>
+          <div class="leftbtns">
+            <button class="btn" type="button">파이에서 가져오기…</button>
+            <button class="btn" type="button">다른 파일 열기…</button>
+            <button class="btn span2" type="button" data-work="res">모든 결과 파일 보기</button>
+          </div>
+        </div>
+
+        <div class="detail">
+          <div class="info">
+            <h3 id="hTitle">walk17.csv</h3>
+            <div class="sub" id="hSub">recordings 폴더 · 12월 15일 16:20 저장</div>
+            <button class="btn" type="button" id="hReplay">▶&nbsp;&nbsp;시간 순서로 다시 보기</button>
+
+            <fieldset class="card">
+              <legend>2D 지도</legend>
+              <div class="state ok" id="h2dState">만듦 · walk17_map.png</div>
+              <div class="btnrow">
+                <button class="btn run" type="button">2D 지도 만들기</button>
+                <button class="btn" type="button" data-work="2d">설정 바꿔서…</button>
+                <button class="btn" type="button" id="h2dOpen">지도 그림 열기</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="card">
+              <legend>3D 지도</legend>
+              <div class="state ok" id="h3dState">만듦 · walk17_3d.html</div>
+              <div class="btnrow">
+                <button class="btn" type="button" data-work="3d">3D 만들기…</button>
+                <button class="btn" type="button" id="h3dOpen">3D 뷰어 열기</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="card" id="hPhoneCard" hidden>
+              <legend>핸드폰 보정 · 선택</legend>
+              <div id="hPhoneState">같이 기록한 폰 센서가 연결돼 있어요. 2D·3D 화면에서 보정을 고를 수 있어요.</div>
+            </fieldset>
+
+            <div class="btnrow"><button class="btn" type="button">폴더에서 보기</button></div>
+          </div>
+
+          <div class="pvbody">
+            <div class="pvhead">
+              <div class="pvsum" id="homePvSum"></div>
+              <div class="pvhint" id="homePvHint"></div>
+              <div class="pvcap" id="homePvCap"></div>
+            </div>
+            <div class="pvcv">
+              <canvas id="homeCv"></canvas>
+              <div class="pvtext" id="homePvText" hidden></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 녹화 화면 ================= -->
+    <section id="record" class="page">
+      <div class="rec-top">
+        <button class="btn" type="button" data-nav="home">← 녹화 목록</button>
+        <span class="lab">측정 방법</span>
+        <button class="tool on" type="button" data-mode="live">라즈베리파이로 측정</button>
+        <button class="tool" type="button" data-mode="replay">녹화 재생 (라이다 없이)</button>
+        <span class="lab">지도</span>
+        <button class="tool on" type="button" data-kind="2d">2D (수평으로 들기)</button>
+        <button class="tool" type="button" data-kind="3d">3D (기울여 들기)</button>
+        <div class="viewbar" id="viewBar" hidden>
+          <span class="lab">보기</span>
+          <button class="tool on" type="button">비스듬히</button>
+          <button class="tool" type="button">위에서</button>
+          <label class="chk" style="margin-left:6px"><input type="checkbox" checked> 천장 숨기기</label>
+        </div>
+      </div>
+
+      <div class="tiles">
+        <fieldset class="tile">
+          <legend>라즈베리파이</legend>
+          <div class="state ok" id="piConn">● 파이 연결됨</div>
+          <div class="hint" id="piHint">주소 192.168.137.210 · 조종 프로그램 응답함</div>
+        </fieldset>
+        <fieldset class="tile">
+          <legend>핸드폰으로 지도 보기</legend>
+          <div class="state ok" id="liveState">● 파이에서 받는 중</div>
+          <div class="urlrow">
+            <input class="field" readonly value="http://192.168.137.1:8000">
+            <button class="btn" type="button">복사</button>
+            <button class="btn" type="button">노트북에서</button>
+          </div>
+          <div class="hint"></div>
+        </fieldset>
+        <fieldset class="tile">
+          <legend>핸드폰 센서 · 선택</legend>
+          <div>센서 연결 전</div>
+          <button class="btn" type="button" data-work="phone" style="margin-top:4px">센서 연결…</button>
+        </fieldset>
+      </div>
+
+      <div class="rec-main">
+        <div class="mapcol">
+          <div class="mapwrap">
+            <canvas id="mapCv"></canvas>
+            <div class="mapstatus">
+              <div class="m" id="mapMsg">지도 그리는 중 · 0:42 · 일치율 91%</div>
+              <div class="s" id="mapSub">실시간 (파이에서 받는 중) · 지도 점 1,284개 · 위치 놓친 바퀴 0개</div>
+            </div>
+          </div>
+
+          <div class="recbar" id="piBar">
+            <label>장소</label><input class="field" value="교실1">
+            <label>추가센서</label>
+            <select class="field"><option>없음</option><option selected>폰IMU</option></select>
+            <label>기울기</label>
+            <select class="field"><option selected>수평</option><option>기울기30도</option><option>기울기65도</option><option>기울임</option></select>
+            <button class="btn big" type="button" disabled>●&nbsp;&nbsp;녹화 시작</button>
+            <button class="btn big" type="button">■&nbsp;&nbsp;녹화 끝</button>
+            <span class="state ok" id="recState">녹화 중 · 0:42</span>
+          </div>
+
+          <div class="recbar" id="replayBar" hidden>
+            <button class="btn big" type="button">▶&nbsp;&nbsp;재생 시작</button>
+            <button class="btn big" type="button" disabled>■&nbsp;&nbsp;재생 끝</button>
+            <button class="btn" type="button">일시정지</button>
+            <span class="b" id="rpTime" style="width:86px;text-align:right">0:26 / 1:10</span>
+            <input type="range" min="0" max="70" value="26" style="flex:1;min-width:120px">
+          </div>
+
+          <div class="filerow name" id="nameRow">
+            <label>파일 이름</label>
+            <input class="field" value="교실1_폰IMU_수평_20261218_143022_01">
+            <span class="hint">직접 고쳐도 돼요</span>
+          </div>
+        </div>
+
+        <div class="side">
+          <fieldset class="card" id="livePiCard">
+            <legend>방금 녹화한 파일</legend>
+            <div class="hint">[■ 녹화 끝]을 누르면 녹화 파일이 노트북 data/ 로 저절로 들어와요.</div>
+            <button class="btn" type="button" style="width:100%;margin-top:8px" disabled>깨끗한 2D 지도 만들기</button>
+            <button class="btn" type="button" style="width:100%;margin-top:6px" disabled>한 번 걸은 녹화로 3D 만들기</button>
+          </fieldset>
+
+          <fieldset class="card" id="liveRpCard" hidden>
+            <legend>재생할 녹화</legend>
+            <div class="filerow" style="grid-template-columns:34px minmax(0,1fr) auto;margin:2px 0">
+              <label>파일</label>
+              <select class="field"><option selected>recordings/walk17.csv</option><option>recordings/walk10.csv</option><option>recordings/walk05.csv</option></select>
+              <button class="btn" type="button">찾아보기…</button>
+            </div>
+            <label class="chk" style="margin-top:4px"><input type="checkbox" checked> 끝나면 처음부터 반복 (부스용)</label>
+            <div style="margin-top:6px">재생 속도 × <input class="field" value="1" style="width:58px"></div>
+            <div class="hint" style="margin-top:6px">장비에 문제가 있을 때 예전 녹화를 실제 속도로 다시 보여줘요.</div>
+          </fieldset>
+
+          <fieldset class="card" id="live3dCard" hidden>
+            <legend>3D 설정</legend>
+            <div class="optrow" style="grid-template-columns:96px 76px minmax(0,1fr)">
+              <label>천장 높이 (m)</label><input class="field"><span class="hint"></span>
+            </div>
+            <div class="optrow" style="grid-template-columns:96px 76px minmax(0,1fr)">
+              <label>라이다 높이 (m)</label><input class="field" value="1.5"><span class="hint"></span>
+            </div>
+            <label class="chk" style="margin-top:4px"><input type="checkbox"> 반대쪽으로 숙임 (3D가 거꾸로면 체크)</label>
+            <div class="hint" style="margin-top:6px">폰 보정은 녹화 전에 LiDAR IMU 센서 저장을 켜고 라이다 높이를 입력해요. 폰 보정은 출발 신호까지 정지해요. 폰 없이 찍거나 재생하면 기울기는 고정돼요.</div>
+          </fieldset>
+
+          <div class="steps hint" id="steps">순서
+1. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지
+2. [■ 녹화 끝]
+
+와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요.</div>
+
+          <button class="btn" type="button" style="margin-top:10px">실시간 지도 끄기</button>
+
+          <div class="adv">
+            <button class="advhead" type="button">▸ 고급 옵션</button>
+            <div class="advbody" hidden>
+              <div class="hint" style="margin-bottom:3px">몸에 가린 각도 (°)</div>
+              <div><input class="field" style="width:56px"> ~ <input class="field" style="width:56px"></div>
+              <div class="hint" style="margin-top:4px">가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 작업 화면 (2D · 3D · 결과 · 센서) ================= -->
+    <section id="work" class="page">
+      <div class="workbar">
+        <button class="btn" type="button" id="workBack">← 녹화 목록</button>
+        <h2 id="workTitle">2D 지도</h2>
+      </div>
+
+      <div class="workgrid">
+        <div class="formcol">
+
+          <!-- ---------- 2D ---------- -->
+          <div id="tab2d" class="tabpage on">
+            <div class="hint intro">아래 칸은 모두 비워도 돼요.</div>
+
+            <div class="filerow">
+              <label class="b">녹화 파일</label>
+              <select class="field">
+                <option selected>recordings/walk17.csv</option>
+                <option>recordings/walk10.csv</option>
+                <option>recordings/walk18.csv</option>
+                <option>data/교실1_폰IMU_수평_20261217_143022_01.csv</option>
+              </select>
+              <button class="btn" type="button">찾아보기…</button>
+            </div>
+
+            <div class="optrow">
+              <label>시작 시각 (초)</label><input class="field" style="width:120px">
+              <span class="hint">녹화 초반을 뺄 때</span>
+            </div>
+            <div class="optrow">
+              <label>끝 시각 (초)</label><input class="field" style="width:120px">
+              <span class="hint"></span>
+            </div>
+            <div class="optrow">
+              <label>몸에 가린 각도 (°)</label>
+              <div style="display:flex;align-items:center;gap:4px">
+                <input class="field" style="width:56px"><span>~</span><input class="field" style="width:56px">
+              </div>
+              <span class="hint">가슴 앞에 들었을 때 예: 150, 210</span>
+            </div>
+
+            <fieldset class="card">
+              <legend>스마트폰 보정 · 선택</legend>
+              <label class="chk"><input type="checkbox"> 자이로로 회전과 위치 추정 보완</label>
+              <div class="filerow" style="grid-template-columns:52px minmax(0,1fr) auto">
+                <label class="b">폰 CSV</label>
+                <select class="field"><option>(고를 파일 없음)</option><option>data/phone/phone_20261217_1430.csv</option></select>
+                <button class="btn" type="button">찾아보기…</button>
+              </div>
+              <div class="optrow" style="grid-template-columns:78px 80px minmax(0,1fr)">
+                <label>시작 시차(초)</label><input class="field" style="width:80px">
+                <span class="hint">자동 연결 시 비워 두세요.</span>
+              </div>
+              <div class="hint">라이다 0초일 때의 폰 경과 시간이에요. 보정 결과는 따로 저장해요.</div>
+            </fieldset>
+
+            <div class="adv">
+              <button class="advhead" type="button">▸ 고급 옵션</button>
+              <div class="advbody" hidden>
+                <div class="optrow"><label>가까운 점 무시 (m)</label><input class="field" style="width:120px"><span class="hint">들고 있는 사람 몸을 뺄 때. 기본 0.30</span></div>
+                <div class="optrow"><label>최대 거리 (m)</label><input class="field" style="width:120px"><span class="hint">A1 최대 측정 거리. 기본 12.0</span></div>
+                <div class="optrow"><label>지도 점 간격 (m)</label><input class="field" style="width:120px"><span class="hint">기본 0.05</span></div>
+                <div class="optrow"><label>다시 맞추는 기준</label><input class="field" style="width:120px"><span class="hint">이보다 낮게 맞으면 다시 시도. 기본 0.55</span></div>
+                <div class="optrow"><label>도는 동안 뺄 속도 (°/s)</label><input class="field" style="width:120px"><span class="hint">회전 잔상 방지. 기본 25.0</span></div>
+                <div style="margin-top:4px"><label class="chk"><input type="checkbox"> 물체 가장자리의 외톨이 점 버리기 (실험용)</label></div>
+                <div style="margin-top:2px"><label class="chk"><input type="checkbox"> 잔상 지우기(지도 청소) 안 함</label></div>
+              </div>
+            </div>
+
+            <div class="btnrow runrow">
+              <button class="btn run" type="button">2D 지도 만들기</button>
+              <button class="btn" type="button">보정 전후 비교</button>
+            </div>
+          </div>
+
+          <!-- ---------- 3D ---------- -->
+          <div id="tab3d" class="tabpage">
+            <div style="margin:0 0 8px">
+              <label class="radio"><input type="radio" name="m3d" value="single" checked> 한 번 걷기 · 폰 + 라이다</label>
+              <label class="radio"><input type="radio" name="m3d" value="route"> 기존 2D 경로 사용</label>
+            </div>
+
+            <div class="filerow">
+              <label class="b">기울인 녹화</label>
+              <select class="field">
+                <option selected>recordings/walk18.csv</option>
+                <option>recordings/walk11.csv</option>
+                <option>recordings/walk17.csv</option>
+              </select>
+              <button class="btn" type="button">찾아보기…</button>
+            </div>
+
+            <div class="filerow" id="routeRow" hidden>
+              <label class="b">위치(경로) 파일</label>
+              <select class="field">
+                <option selected>recordings/results/walk17_traj.csv</option>
+                <option>recordings/results/walk10_traj.csv</option>
+              </select>
+              <button class="btn" type="button">찾아보기…</button>
+            </div>
+
+            <div class="hint" id="singleHint" style="margin:6px 0">수평 녹화 없이 기울인 파일과 같은 때의 LiDAR IMU 기록으로 경로를 추정해요. 태블릿을 가로로 고정한 녹화도 쓸 수 있어요.</div>
+
+            <fieldset class="card" id="floorCard">
+              <legend>3D 아래에 2D 지도 깔기 · 선택</legend>
+              <div class="filerow" style="grid-template-columns:70px minmax(0,1fr) auto auto">
+                <label class="b">2D 지도</label>
+                <select class="field"><option>(비어 있음)</option><option>recordings/results/walk17_map.csv</option></select>
+                <button class="btn" type="button">찾아보기…</button>
+                <button class="btn" type="button">비우기</button>
+              </div>
+              <div class="hint" style="margin-top:4px">같은 공간의 *_map.csv가 있으면 골라요. 비워도 3D를 만들 수 있어요. 벽에 맞춰 배치하고 3D 뷰어에서 조절할 수 있어요.</div>
+            </fieldset>
+
+            <fieldset class="card">
+              <legend>높이 정하는 방법</legend>
+              <label class="radio block"><input type="radio" name="h3d" value="ceiling" checked> 천장 높이로 계산</label>
+              <div class="optrow" style="grid-template-columns:86px 92px minmax(0,1fr)">
+                <label>천장 높이</label><input class="field" id="h3dCeiling" style="width:92px">
+                <span class="hint">m — 바닥과 천장까지의 거리로 높이를 추정해요</span>
+              </div>
+              <label class="radio block"><input type="radio" name="h3d" value="direct"> 높이·기울기 직접 입력</label>
+              <div class="optrow" style="grid-template-columns:86px 92px minmax(0,1fr)">
+                <label>라이다 높이</label><input class="field" id="h3dHeight" style="width:92px" value="2.0" disabled>
+                <span class="hint">m — 바닥에서 라이다까지</span>
+              </div>
+              <div class="optrow" style="grid-template-columns:86px 92px minmax(0,1fr)">
+                <label>기울기</label><input class="field" id="h3dTilt" style="width:92px" disabled>
+                <span class="hint" id="h3dAngleHint">°  수평 기준 (수직에서 25°면 65°). 비우면 자동 계산</span>
+              </div>
+              <label class="radio block"><input type="radio" name="h3d" value="auto"> 폰 기울기와 라이다로 높이 자동 추정</label>
+              <div class="hint" id="h3dAutoHint" hidden style="margin:2px 0 0 22px">평평한 바닥이 여러 각도에서 보일 때 사용해요. 녹화 전체에 한 높이를 적용해요.</div>
+            </fieldset>
+
+            <fieldset class="card">
+              <legend>아래로 숙인 쪽</legend>
+              <label class="radio block"><input type="radio" name="down3d" value="0" checked> 라이다 0° 표시(삼각형) 쪽</label>
+              <label class="radio block"><input type="radio" name="down3d" value="180"> 반대쪽</label>
+              <div class="hint" style="margin-top:2px">라이다 본체의 삼각형을 기준으로 골라요. 폰·태블릿은 자동 감지해요.</div>
+            </fieldset>
+
+            <div class="optrow" id="alignRow" hidden style="grid-template-columns:88px minmax(0,320px) minmax(0,1fr);margin-top:10px">
+              <label class="b">위치 맞추기</label>
+              <select class="field"><option selected>stretch — 다른 녹화에서 경로를 빌려옴</option><option>time — 같은 순간 기록</option></select>
+              <span></span>
+            </div>
+
+            <fieldset class="card" id="imuCard3d">
+              <legend>스마트폰 보정 · 선택</legend>
+              <label class="chk"><input type="checkbox" id="imu3dChk" checked disabled><span id="imu3dText">폰과 라이다로 경로와 기울기 추정</span></label>
+              <div class="filerow" style="grid-template-columns:52px minmax(0,1fr) auto">
+                <label class="b">폰 CSV</label>
+                <select class="field"><option selected>data/phone/phone_20261216_1502.csv</option></select>
+                <button class="btn" type="button">찾아보기…</button>
+              </div>
+              <div class="optrow" style="grid-template-columns:78px 80px minmax(0,1fr)">
+                <label>시작 시차(초)</label><input class="field" style="width:80px">
+                <span class="hint">자동 연결 시 비워 두세요.</span>
+              </div>
+              <div class="hint">라이다 0초일 때의 폰 경과 시간이에요. 보정 결과는 따로 저장해요. 폰·태블릿의 낮은 쪽은 센서로 자동 감지해요.</div>
+            </fieldset>
+
+            <div class="adv" id="adv3d">
+              <button class="advhead" type="button">▸ 고급 옵션 (거리 범위와 점 간격 등)</button>
+              <div class="advbody" hidden>
+                <div class="optrow"><label>가까운 점 무시 (m)</label><input class="field" style="width:120px"><span class="hint">기본 0.30</span></div>
+                <div class="optrow"><label>최대 거리 (m)</label><input class="field" style="width:120px"><span class="hint">기본 8.0</span></div>
+                <div class="optrow"><label>3D 점 간격 (m)</label><input class="field" style="width:120px"><span class="hint">기본 0.04</span></div>
+              </div>
+            </div>
+
+            <div class="btnrow runrow">
+              <button class="btn run" type="button">3D 만들기</button>
+              <button class="btn" type="button">보정 전후 비교</button>
+              <button class="btn" type="button">3D 뷰어 열기</button>
+            </div>
+          </div>
+
+          <!-- ---------- 결과 ---------- -->
+          <div id="tabres" class="tabpage">
+            <div class="hint">처음 설정 → 6 깃허브 자동 기록에서 두 칸을 체크하면 앞으로 만든 결과도 올라가요.</div>
+            <div class="btnrow" style="margin-top:6px"><button class="btn" type="button">깃허브 기록 보기</button></div>
+            <div class="resbar">
+              <button class="btn" type="button">새로 고침</button>
+              <button class="btn" type="button">폴더 열기</button>
+              <span class="hint">두 번 누르기: 그림은 미리보기, html은 브라우저, csv는 탐색기</span>
+            </div>
+            <table class="res">
+              <thead><tr><th>파일 이름</th><th>종류</th><th>수정 시각</th><th>폴더</th></tr></thead>
+              <tbody id="resBody"></tbody>
+            </table>
+          </div>
+
+          <!-- ---------- 스마트폰 센서 ---------- -->
+          <div id="tabphone" class="tabpage">
+            <fieldset class="card" style="margin-top:0">
+              <legend>①&nbsp; phyphox 원격 접속</legend>
+              <div class="hint">폰을 노트북 핫스팟에 연결하고 phyphox에서 새 실험을 열어요.<br>원격 접속을 켜고 폰에 뜬 주소를 포트 번호까지 입력해요.</div>
+              <input class="field" style="width:100%;margin:6px 0" value="http://192.168.0.12:8080">
+              <div class="btnrow" style="margin-top:0">
+                <button class="btn" type="button">연결 및 저장 시작</button>
+                <button class="btn" type="button" disabled>센서 저장 끝</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="card">
+              <legend>②&nbsp; 센서 수신 확인</legend>
+              <div class="state">센서 연결 전</div>
+              <div style="white-space:pre-line;margin:5px 0" class="hint">자이로 (rad/s) — / — / —\n가속도 (m/s²) — / — / —</div>
+              <div class="hint"></div>
+              <button class="btn" type="button" style="margin-top:4px">저장 폴더 열기</button>
+              <div class="hint" style="margin-top:6px">폰·태블릿은 화면을 위로, 라이다와 평행하게 고정해요. 네 변 중 한쪽을 숙이면 돼요. 3D는 LiDAR IMU에서 gyro와 accel이 모두 필요해요.</div>
+            </fieldset>
+          </div>
+
+        </div>
+
+        <div class="previewcol">
+          <fieldset class="card">
+            <legend>미리보기</legend>
+            <div class="pvbody">
+              <div class="pvhead">
+                <div class="pvsum" id="wSum"></div>
+                <div class="pvhint" id="wHint"></div>
+                <div class="pvcap" id="wCap"></div>
+              </div>
+              <div class="pvcv">
+                <canvas id="workCv"></canvas>
+                <div class="pvtext" id="workPvText" hidden></div>
+              </div>
+            </div>
+          </fieldset>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ================= 실행 기록 ================= -->
+  <div class="logbox" id="logbox" hidden>
+    <div class="cmd">&gt; python laptop/slam2d.py recordings/walk17.csv --no-show</div>
+    <div>걸은 거리 19.6 m | 시작-끝 거리 0.14 m | 평균 일치율 93% | 위치 놓친 바퀴 0개</div>
+    <div class="ok">✔ recordings/results/walk17_map.png 저장</div>
+    <div class="warn">⚠ walk17: 12~15초에 위치를 놓친 바퀴 3개 — 몸이 라이다를 가렸을 수 있어요</div>
+    <div class="cmd">&gt; python laptop/tilt3d.py recordings/walk18.csv --ceiling 3.0 --down 180</div>
+    <div>높이 1.74 m, 기울기 36.0°, 숙인 쪽 180°</div>
+    <div class="ok">✔ recordings/results/walk18_single_3d.html 저장</div>
+  </div>
+  <div class="logbar">
+    <button class="btn" type="button" id="logToggle">실행 기록 펼치기</button>
+    <span class="last" id="logbarLast">✔ walk18_single_3d.html 저장</span>
+    <button class="btn" type="button" id="logClear" hidden>로그 지우기</button>
+  </div>
+
+  <div id="toast"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ============================================================
+     화면 상태 (기능 없음 — 보이는 상태만 바뀝니다)
+     ============================================================ */
+  var state = { page: "home", tab: "2d", workBack: "home", kind: "2d", mode: "live", selected: 2, single3d: true };
+
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+
+  /* ============================================================
+     가짜 녹화 목록 (실제 파일을 읽지 않아요)
+     ============================================================ */
+  var RECORDS = [
+    { file: "교실1_폰IMU_수평_20261217_143022_01.csv", folder: "data", date: "12월 17일 14:30", map: true, three: false, imu: true, walked: 12.4, gap: 0.31 },
+    { file: "walk18.csv", folder: "recordings", date: "12월 16일 15:02", map: false, three: true, imu: true, walked: 14.2, gap: 0.38 },
+    { file: "walk17.csv", folder: "recordings", date: "12월 15일 16:20", map: true, three: true, imu: false, walked: 19.6, gap: 0.14 },
+    { file: "walk10.csv", folder: "recordings", date: "12월 12일 13:05", map: true, three: false, imu: false, walked: 19.6, gap: 0.19 },
+    { file: "walk05.csv", folder: "recordings", date: "12월 10일 14:48", map: false, three: false, imu: false, walked: 9.8, gap: 0.52 },
+    { file: "walk03.csv", folder: "recordings", date: "12월 9일 15:11", map: false, three: false, imu: false, walked: 7.1, gap: 0.44 }
+  ];
+
+  function stem(file) { return file.replace(/\.csv$/i, ""); }
+  function madeLabel(r) {
+    var out = [];
+    if (r.map) out.push("2D");
+    if (r.three) out.push("3D");
+    return (out.length ? out.join(" · ") + " 만듦" : "아직 안 만듦") + (r.imu ? ", 폰 연결" : "");
+  }
+
+  /* ============================================================
+     알림 말풍선
+     ============================================================ */
+  var toastTimer = null;
+  function toast(msg) {
+    var t = $("#toast");
+    t.textContent = msg;
+    t.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove("on"); }, 1900);
+  }
+
+  /* ============================================================
+     화면 이동
+     ============================================================ */
+  function page(name) {
+    state.page = name;
+    $$(".page").forEach(function (p) { p.classList.toggle("on", p.id === name); });
+    requestAnimationFrame(redraw);
+  }
+
+  var TAB_TITLE = { "2d": "2D 지도", "3d": "3D", res: "결과", phone: "스마트폰 센서" };
+
+  function work(tab, back) {
+    if (back) state.workBack = back;
+    state.tab = tab;
+    $$("#work .tabpage").forEach(function (p) { p.classList.toggle("on", p.id === "tab" + tab); });
+    $("#workTitle").textContent = TAB_TITLE[tab] || "2D 지도";
+    page("work");
+    renderWork();
+  }
+
+  function redraw() {
+    if (state.page === "home") drawHomePreview();
+    else if (state.page === "record") drawLive($("#mapCv"));
+    else if (state.page === "work") drawWorkPreview();
+  }
+
+  /* ============================================================
+     첫 화면: 목록 · 고른 파일 설명
+     ============================================================ */
+  function renderList() {
+    var body = $("#recList");
+    body.innerHTML = "";
+    RECORDS.forEach(function (r, i) {
+      var row = document.createElement("div");
+      row.className = "tvrow" + (i === state.selected ? " sel" : "");
+      row.dataset.i = String(i);
+      var a = document.createElement("span");
+      a.textContent = r.file;
+      var b = document.createElement("span");
+      b.textContent = madeLabel(r);
+      row.appendChild(a);
+      row.appendChild(b);
+      body.appendChild(row);
+    });
+  }
+
+  function renderSelected() {
+    var r = RECORDS[state.selected];
+    if (!r) return;
+    $("#hTitle").textContent = r.file;
+    $("#hSub").textContent = r.folder + " 폴더 · " + r.date + " 저장";
+
+    var m = $("#h2dState");
+    if (r.map) {
+      m.textContent = "만듦 · " + stem(r.file) + "_map.png";
+      m.className = "state ok";
+    } else {
+      m.textContent = "아직 안 만들었어요. 수평으로 들고 걸은 녹화면 바로 만들 수 있어요.";
+      m.className = "state";
+    }
+
+    var t = $("#h3dState");
+    if (r.three) {
+      t.textContent = "만듦 · " + stem(r.file) + "_3d.html";
+      t.className = "state ok";
+    } else {
+      t.textContent = "아직 안 만들었어요. 기울여 들고 걸은 녹화로 만들어요.";
+      t.className = "state";
+    }
+
+    $("#hPhoneCard").hidden = !r.imu;
+
+    $("#h2dOpen").disabled = !r.map;
+    $("#h3dOpen").disabled = !r.three;
+
+    drawHomePreview();
+  }
+
+  function drawHomePreview() {
+    var r = RECORDS[state.selected];
+    if (!r) return;
+    var cv = $("#homeCv");
+    var txt = $("#homePvText");
+    var cap = $("#homePvCap");
+    if (r.map) {
+      txt.hidden = true;
+      cv.style.display = "block";
+      cap.textContent = (r.folder === "data" ? "data/" : "recordings/results/") + stem(r.file) + "_map.png";
+      drawPreview2D(cv, { stem: stem(r.file), walked: r.walked, gap: r.gap });
+    } else if (r.three) {
+      txt.hidden = true;
+      cv.style.display = "block";
+      cap.textContent = "recordings/results/" + stem(r.file) + "_3d.png";
+      drawPreview3D(cv, { stem: stem(r.file), tilt: 36, height: 1.74 });
+    } else {
+      cv.style.display = "none";
+      txt.hidden = false;
+      txt.textContent = "(결과 그림이 여기에 보여요)";
+      cap.textContent = "";
+    }
+  }
+
+  /* ============================================================
+     작업 화면: 2D·3D·결과·센서 미리보기 글
+     ============================================================ */
+  function renderWork() {
+    var sum = $("#wSum"), hint = $("#wHint"), cap = $("#wCap");
+    var cv = $("#workCv"), txt = $("#workPvText");
+    sum.textContent = ""; hint.textContent = ""; cap.textContent = "";
+    txt.hidden = true; cv.style.display = "block";
+
+    if (state.tab === "2d") {
+      sum.textContent = "걸은 거리 19.6 m\n시작-끝 거리 0.14 m\n평균 일치율 93%\n위치 놓친 바퀴 0개";
+      hint.textContent = "";
+      cap.textContent = "recordings/results/walk17_map.png";
+    } else if (state.tab === "3d") {
+      sum.textContent = "기울기 36.0° · 높이 1.74 m\n천장 높이 약 3.0 m\n추정 경로 · 폰 자이로 + 가속도";
+      hint.textContent = "실제 천장과 많이 다르면 '아래로 숙인 쪽'을 바꿔 보세요.";
+      cap.textContent = state.single3d
+        ? "recordings/results/walk18_single_3d.png"
+        : "recordings/results/walk18_3d.png";
+    } else if (state.tab === "phone") {
+      cv.style.display = "none"; txt.hidden = false;
+      txt.textContent = "(결과 그림이 여기에 보여요)";
+      sum.textContent = "핸드폰 센서 기록";
+      hint.textContent = "처음에는 phyphox의 자이로스코프 실험으로 확인해요. 두 센서를 같이 쓰려면 docs/LiDAR.phyphox를 폰에서 열어요.\n\n"
+        + "연결 후 폰에서 ▶를 누르고 숫자가 바뀌는지 확인하세요. 라이다는 첫 화면의 [새 녹화 시작]에서 녹화해요.\n\n"
+        + "gyro는 각속도, accel은 가속도예요. 센서 값이 보이면 라이다 녹화를 시작해요.";
+    } else {
+      cv.style.display = "none"; txt.hidden = false;
+      txt.textContent = "결과 파일을 고르면 여기에 미리 보여요.\n표에서 파일을 두 번 누르면 그림은 미리보기, html은 브라우저, csv는 탐색기로 열려요.";
+      sum.textContent = "결과";
+      hint.textContent = "";
+    }
+    requestAnimationFrame(drawWorkPreview);
+  }
+
+  function drawWorkPreview() {
+    var cv = $("#workCv");
+    if (state.tab === "2d") drawPreview2D(cv, { stem: "walk17", walked: 19.6, gap: 0.14 });
+    else if (state.tab === "3d") drawPreview3D(cv, { stem: "walk18", tilt: 36, height: 1.74 });
+  }
+
+  /* ============================================================
+     녹화 화면: 측정 방법 · 지도 종류
+     ============================================================ */
+  function setMode(mode) {
+    state.mode = mode;
+    var live = mode === "live";
+    $$('#record .tool[data-mode]').forEach(function (b) { b.classList.toggle("on", b.dataset.mode === mode); });
+    $("#piBar").hidden = !live;
+    $("#replayBar").hidden = live;
+    $("#nameRow").hidden = !live;
+    $("#livePiCard").hidden = !live;
+    $("#liveRpCard").hidden = live;
+    $("#live3dCard").hidden = state.kind !== "3d";
+
+    $("#hdrPi").textContent = live ? "● 파이 연결됨" : "○ 파이 안 씀 (녹화 재생)";
+    $("#hdrPi").style.color = live ? "#1b7a1b" : "#777";
+    $("#piConn").textContent = live ? "● 파이 연결됨" : "○ 파이 안 씀 (녹화 재생)";
+    $("#piConn").className = "state " + (live ? "ok" : "off");
+    $("#piHint").textContent = live
+      ? "주소 192.168.137.210 · 조종 프로그램 응답함"
+      : "라이다 없이 예전 녹화를 다시 보여줘요.";
+    $("#liveState").textContent = live ? "● 파이에서 받는 중" : "● 재생 중";
+    $("#liveState").className = "state ok";
+
+    $("#steps").textContent = live
+      ? "순서\n1. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지\n2. [■ 녹화 끝]\n\n와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요."
+      : "순서\n1. 재생할 녹화 고르기 (walk17이 가장 잘 된 녹화)\n2. [▶ 재생 시작]\n3. [일시정지]로 멈추고, 시간 막대를 끌어 원하는 순간으로 가요\n4. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작";
+
+    updateMapText();
+    requestAnimationFrame(function () { drawLive($("#mapCv")); });
+  }
+
+  function setKind(kind) {
+    state.kind = kind;
+    var is3d = kind === "3d";
+    $$('#record .tool[data-kind]').forEach(function (b) { b.classList.toggle("on", b.dataset.kind === kind); });
+    $("#viewBar").hidden = !is3d;
+    $("#live3dCard").hidden = !is3d;
+    updateMapText();
+    requestAnimationFrame(function () { drawLive($("#mapCv")); });
+  }
+
+  function updateMapText() {
+    var live = state.mode === "live";
+    var m = $("#mapMsg"), s = $("#mapSub");
+    if (state.kind === "2d") {
+      m.textContent = live ? "지도 그리는 중 · 0:42 · 일치율 91%" : "지도 그리는 중 · 0:26 · 일치율 93%";
+      s.textContent = live
+        ? "실시간 (파이에서 받는 중) · 지도 점 1,284개 · 위치 놓친 바퀴 0개"
+        : "녹화 재생: walk17.csv · 지도 점 812개 · 위치 놓친 바퀴 0개";
+    } else {
+      m.textContent = live ? "3D 그리는 중 · 0:42 · 일치율 88%" : "3D 그리는 중 · 0:26 · 일치율 90%";
+      s.textContent = live
+        ? "폰 보정 · 앞뒤 34.2° · 좌우 -1.8° · 높이 1.5 m · 3D 점 4,612개 · 끌면 돌아가요"
+        : "녹화 재생: walk17.csv · 고정 기울기 36.0° · 높이 1.5 m · 3D 점 3,908개";
+    }
+    m.style.color = "#7BD88F";
+  }
+
+  /* ============================================================
+     3D 화면: 한 번 걷기 / 기존 경로, 높이 정하는 방법
+     ============================================================ */
+  function set3dMode(single) {
+    state.single3d = single;
+    $("#routeRow").hidden = single;
+    $("#alignRow").hidden = single;
+    $("#singleHint").hidden = !single;
+    $("#floorCard").hidden = !single;
+    $("#imu3dChk").checked = single;
+    $("#imu3dChk").disabled = single;
+    $("#imu3dText").textContent = single ? "폰과 라이다로 경로와 기울기 추정" : "폰으로 앞뒤·좌우 기울기 보정";
+    var auto = $('input[name=h3d][value=auto]');
+    if (auto) auto.disabled = !single;
+    if (!single && auto && auto.checked) {
+      var ceil = $('input[name=h3d][value=ceiling]');
+      ceil.checked = true;
+      setHeightMode("ceiling");
+    }
+    if (state.tab === "3d") {
+      $("#wCap").textContent = single
+        ? "recordings/results/walk18_single_3d.png"
+        : "recordings/results/walk18_3d.png";
+    }
+  }
+
+  function setHeightMode(mode) {
+    $("#h3dHeight").disabled = mode !== "direct";
+    $("#h3dTilt").disabled = mode !== "direct" || $("#imu3dChk").checked;
+    var ceil = $("#h3dCeiling");
+    if (ceil) ceil.disabled = mode !== "ceiling";
+    $("#h3dAutoHint").hidden = mode !== "auto";
+    $("#h3dAngleHint").textContent = $("#imu3dChk").checked
+      ? "폰으로 자동 측정해요."
+      : "°  수평 기준 (수직에서 25°면 65°). 비우면 자동 계산";
+  }
+
+  /* ============================================================
+     고급 옵션 접기/펼치기
+     ============================================================ */
+  function toggleAdv(btn) {
+    var body = btn.nextElementSibling;
+    if (!body) return;
+    var open = body.hidden;
+    body.hidden = !open;
+    btn.textContent = (open ? "▾ " : "▸ ") + btn.textContent.replace(/^[▸▾]\s*/, "");
+  }
+
+  /* ============================================================
+     실행 기록 접기/펼치기
+     ============================================================ */
+  function toggleLog() {
+    var box = $("#logbox");
+    var open = box.hidden;
+    box.hidden = !open;
+    $("#logClear").hidden = !open;
+    $("#logToggle").textContent = open ? "실행 기록 접기" : "실행 기록 펼치기";
+  }
+
+  /* ============================================================
+     클릭 처리 — 화면 이동·접기만 하고 나머지는 안내만
+     ============================================================ */
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("button");
+    if (!btn) return;
+
+    if (btn.dataset.nav) { page(btn.dataset.nav); return; }
+    if (btn.dataset.work) { work(btn.dataset.work, state.page); return; }
+    if (btn.dataset.mode) { setMode(btn.dataset.mode); return; }
+    if (btn.dataset.kind) { setKind(btn.dataset.kind); return; }
+    if (btn.id === "workBack") { page(state.workBack); return; }
+    if (btn.id === "hReplay") { setMode("replay"); page("record"); return; }
+    if (btn.classList.contains("advhead")) { toggleAdv(btn); return; }
+    if (btn.id === "logToggle") { toggleLog(); return; }
+    if (btn.id === "logClear") {
+      $("#logbox").innerHTML = "";
+      $("#logbarLast").textContent = "";
+      toast("미리보기라 실행 기록만 지워졌어요 (실제로는 아무 일도 하지 않아요)");
+      return;
+    }
+    toast("미리보기 화면이라 실제로는 실행되지 않아요");
+  });
+
+  /* 녹화 목록 고르기 */
+  $("#recList").addEventListener("click", function (e) {
+    var row = e.target.closest(".tvrow");
+    if (!row) return;
+    state.selected = Number(row.dataset.i);
+    renderList();
+    renderSelected();
+  });
+
+  /* 결과 표 두 번 누르기 */
+  $("#resBody").addEventListener("dblclick", function () {
+    toast("미리보기 화면이라 파일을 열지 않아요");
+  });
+
+  /* 3D 화면 라디오 */
+  $$('input[name=m3d]').forEach(function (r) {
+    r.addEventListener("change", function () { if (r.checked) set3dMode(r.value === "single"); });
+  });
+  $$('input[name=h3d]').forEach(function (r) {
+    r.addEventListener("change", function () { if (r.checked) setHeightMode(r.value); });
+  });
+  $("#imu3dChk").addEventListener("change", function () {
+    setHeightMode(($('input[name=h3d]:checked') || {}).value || "ceiling");
+  });
+
+  /* ============================================================
+     결과 표 (가짜 자료)
+     ============================================================ */
+  (function fillResults() {
+    var rows = [
+      ["walk18_single_3d.html", "3D 뷰어", "12월 18일 14:32", "recordings/results"],
+      ["walk18_single_3d.png", "3D 그림", "12월 18일 14:32", "recordings/results"],
+      ["walk17_map.png", "2D 지도 그림", "12월 18일 14:20", "recordings/results"],
+      ["walk17_traj.csv", "경로", "12월 18일 14:20", "recordings/results"],
+      ["walk17_3d.html", "3D 뷰어", "12월 17일 16:41", "recordings/results"],
+      ["walk10_map.png", "2D 지도 그림", "12월 12일 13:08", "recordings/results"],
+      ["walk05_compare.html", "보정 전후 비교", "12월 10일 15:02", "recordings/results"]
+    ];
+    var body = $("#resBody");
+    rows.forEach(function (r) {
+      var tr = document.createElement("tr");
+      r.forEach(function (c) { var td = document.createElement("td"); td.textContent = c; tr.appendChild(td); });
+      body.appendChild(tr);
+    });
+  })();
+
+  /* ============================================================
+     그림 그리기 — 실제 화면과 같은 느낌으로 흉내만 냅니다
+     ============================================================ */
+  var TAU = Math.PI * 2;
+  var HEIGHT_LUT = [[48,18,59],[70,107,227],[41,187,236],[49,242,153],[163,253,61],[237,208,58],[251,128,34],[208,47,5],[122,4,3]];
+  var VIRIDIS = [[68,1,84],[72,40,120],[62,74,137],[49,104,142],[38,130,142],[31,158,137],[53,183,121],[109,205,89],[180,222,44],[253,231,37]];
+  var TURBO = ["#30123b","#4145ab","#4675ed","#39a2fc","#1bcfd4","#24eca6","#61fc6c","#a4fc3b","#d1e834","#f3c63a","#fe9b2d","#f36315","#d93806","#b11901","#7a0402"];
+  var TURBO_RGB = TURBO.map(function (h) {
+    return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  });
+
+  function palette(stops, t) {
+    t = Math.max(0, Math.min(1, t));
+    var f = t * (stops.length - 1);
+    var i = Math.min(stops.length - 2, Math.floor(f));
+    var w = f - i, a = stops[i], b = stops[i + 1];
+    return "rgb(" + Math.round(a[0] + (b[0] - a[0]) * w) + "," +
+      Math.round(a[1] + (b[1] - a[1]) * w) + "," +
+      Math.round(a[2] + (b[2] - a[2]) * w) + ")";
+  }
+
+  function setup(cv) {
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var w = Math.max(1, cv.clientWidth), h = Math.max(1, cv.clientHeight);
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+    }
+    var ctx = cv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx: ctx, w: w, h: h };
+  }
+
+  function bounds(pts) {
+    var o = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    for (var i = 0; i < pts.length; i++) {
+      var x = pts[i][0], y = pts[i][1];
+      if (x < o.minX) o.minX = x;
+      if (x > o.maxX) o.maxX = x;
+      if (y < o.minY) o.minY = y;
+      if (y > o.maxY) o.maxY = y;
+    }
+    if (!isFinite(o.minX)) { o.minX = -1; o.maxX = 1; o.minY = -1; o.maxY = 1; }
+    return o;
+  }
+
+  function fitBox(b, w, h, pad) {
+    var dx = Math.max(b.maxX - b.minX, 0.5), dy = Math.max(b.maxY - b.minY, 0.5);
+    var k = Math.min((w - pad.l - pad.r) / dx, (h - pad.t - pad.b) / dy);
+    var cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    var ox = pad.l + (w - pad.l - pad.r) / 2;
+    var oy = pad.t + (h - pad.t - pad.b) / 2;
+    return {
+      k: k, minX: b.minX, maxX: b.maxX, minY: b.minY, maxY: b.maxY,
+      X: function (x) { return ox + (x - cx) * k; },
+      Y: function (y) { return oy - (y - cy) * k; }
+    };
+  }
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      var t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  function seg(x1, y1, x2, y2, step, rnd, noise) {
+    var n = Math.max(1, Math.round(Math.hypot(x2 - x1, y2 - y1) / step));
+    var out = [];
+    for (var i = 0; i <= n; i++) {
+      var t = i / n;
+      out.push([x1 + (x2 - x1) * t + (rnd() - 0.5) * noise, y1 + (y2 - y1) * t + (rnd() - 0.5) * noise]);
+    }
+    return out;
+  }
+
+  var MAP = (function buildMap() {
+    var rnd = mulberry32(7);
+    var walls = [];
+    function add(x1, y1, x2, y2) { walls = walls.concat(seg(x1, y1, x2, y2, 0.025, rnd, 0.02)); }
+
+    /* 방 테두리 (아래쪽에 문 틈) */
+    add(0, 0, 2.4, 0); add(3.4, 0, 6.8, 0);
+    add(0, 0, 0, 4.6); add(0, 4.6, 6.8, 4.6); add(6.8, 0, 6.8, 4.6);
+    /* 가운데 실험대 (걸어서 한 바퀴 도는 섬) */
+    add(2.3, 1.5, 4.7, 1.5); add(2.3, 3.1, 4.7, 3.1);
+    add(2.3, 1.5, 2.3, 3.1); add(4.7, 1.5, 4.7, 3.1);
+    /* 벽 쪽 책상 */
+    add(1.1, 4.25, 2.0, 4.25);
+    add(5.1, 4.25, 6.0, 4.25);
+
+    /* 책상·의자처럼 뭉친 점 (실험대 안쪽은 비움) */
+    for (var i = 0; i < 16; i++) {
+      var cx, cy, tries = 0;
+      do {
+        cx = 0.8 + rnd() * 5.2; cy = 0.7 + rnd() * 3.0; tries++;
+      } while (cx > 2.45 && cx < 4.55 && cy > 1.65 && cy < 2.95 && tries < 20);
+      var n = 10 + Math.floor(rnd() * 22);
+      for (var j = 0; j < n; j++) walls.push([cx + (rnd() - 0.5) * 0.22, cy + (rnd() - 0.5) * 0.22]);
+    }
+
+    /* 걸어간 길 (실험대를 한 바퀴 돌아 출발점 근처에서 끝) */
+    var ctrl = [[0.9, 0.7], [0.9, 3.9], [5.9, 3.9], [5.9, 0.7], [1.03, 0.73]];
+    var path = [];
+    for (var s = 1; s < ctrl.length; s++) {
+      var a = ctrl[s - 1], b = ctrl[s];
+      var m = Math.max(12, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05));
+      for (var q = 0; q < m; q++) {
+        var t = q / m;
+        path.push([a[0] + (b[0] - a[0]) * t + (rnd() - 0.5) * 0.05, a[1] + (b[1] - a[1]) * t + (rnd() - 0.5) * 0.05]);
+      }
+    }
+    path.push([ctrl[ctrl.length - 1][0], ctrl[ctrl.length - 1][1]]);
+
+    /* 3D 점 구름 (벽·책상에 촘촘한 높이를 붙임) */
+    var cloud = [];
+    for (var w = 0; w < walls.length; w++) {
+      for (var z = 0; z < 22; z++) {
+        if (rnd() < 0.3) continue;
+        cloud.push([walls[w][0], walls[w][1], 0.15 + z * 0.12 + (rnd() - 0.5) * 0.06]);
+      }
+    }
+
+    return { walls: walls, path: path, cloud: cloud };
+  })();
+
+  function livePath() {
+    return MAP.path.slice(0, Math.round(MAP.path.length * 0.84));
+  }
+
+  /* ---------- 녹화 화면의 지도 ---------- */
+  function drawLive(cv) {
+    if (!cv || !cv.clientWidth || !cv.clientHeight) return;
+    var env = setup(cv), ctx = env.ctx, w = env.w, h = env.h;
+    ctx.fillStyle = "#15181D";
+    ctx.fillRect(0, 0, w, h);
+    if (state.kind === "3d") {
+      drawCloud(ctx, w, h, { dark: true });
+    } else {
+      drawMap2D(ctx, w, h);
+    }
+  }
+
+  function drawGrid(ctx, w, h, f, color) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    var x0 = Math.ceil(f.minX), x1 = Math.floor(f.maxX);
+    var y0 = Math.ceil(f.minY), y1 = Math.floor(f.maxY);
+    for (var x = x0; x <= x1; x++) {
+      var X = Math.round(f.X(x)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(X, 0); ctx.lineTo(X, h); ctx.stroke();
+    }
+    for (var y = y0; y <= y1; y++) {
+      var Y = Math.round(f.Y(y)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(0, Y); ctx.lineTo(w, Y); ctx.stroke();
+    }
+  }
+
+  function drawMap2D(ctx, w, h) {
+    var path = livePath();
+    var f = fitBox(bounds(MAP.walls.concat(path)), w, h, { l: 18, r: 18, t: 62, b: 18 });
+    drawGrid(ctx, w, h, f, "#242A36");
+
+    ctx.fillStyle = "#5FB3FF";
+    for (var i = 0; i < MAP.walls.length; i++) {
+      ctx.fillRect(f.X(MAP.walls[i][0]), f.Y(MAP.walls[i][1]), 2.1, 2.1);
+    }
+
+    ctx.strokeStyle = "#FFB547";
+    ctx.lineWidth = 2;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (var j = 0; j < path.length; j++) {
+      var px = f.X(path[j][0]), py = f.Y(path[j][1]);
+      if (j) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+    }
+    ctx.stroke();
+
+    /* 지금 위치와 보는 방향 */
+    var last = path[path.length - 1];
+    var prev = path[Math.max(0, path.length - 8)];
+    var ang = Math.atan2(last[1] - prev[1], last[0] - prev[0]);
+    var cx = f.X(last[0]), cy = f.Y(last[1]);
+    ctx.fillStyle = "#FFB547";
+    ctx.beginPath(); ctx.arc(cx, cy, 6, 0, TAU); ctx.fill();
+    ctx.strokeStyle = "#FFB547";
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + 18 * Math.cos(-ang), cy + 18 * Math.sin(-ang));
+    ctx.stroke();
+  }
+
+  function project3(p, az, el) {
+    var ca = Math.cos(az), sa = Math.sin(az);
+    var rx = p[0] * ca - p[1] * sa;
+    var ry = p[0] * sa + p[1] * ca;
+    return [rx, p[2] * Math.cos(el) - ry * Math.sin(el), ry * Math.cos(el) + p[2] * Math.sin(el)];
+  }
+
+  function drawCloud(ctx, w, h, opt) {
+    var az = -0.55, el = 0.5;
+    var pts = [], proj = [];
+    var i, q;
+    for (i = 0; i < MAP.cloud.length; i += 2) {
+      q = project3(MAP.cloud[i], az, el);
+      pts.push(q);
+      proj.push(MAP.cloud[i]);
+    }
+    var f = fitBox(bounds(pts), w, h, { l: 18, r: 18, t: 62, b: 18 });
+
+    /* 먼 점부터 그려 가까운 점이 위로 */
+    var order = pts.map(function (_, idx) { return idx; });
+    order.sort(function (a, b) { return pts[b][2] - pts[a][2]; });
+
+    var top = 2.9;
+    for (var k = 0; k < order.length; k++) {
+      var idx = order[k];
+      ctx.fillStyle = palette(HEIGHT_LUT, proj[idx][2] / top);
+      ctx.fillRect(f.X(pts[idx][0]), f.Y(pts[idx][1]), 2, 2);
+    }
+
+    /* 걸어간 길은 높이 1.5 m 에 */
+    var prev = null;
+    var walked = livePath();
+    ctx.strokeStyle = "#FFB547";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (i = 0; i < walked.length; i += 2) {
+      var pp = project3([walked[i][0], walked[i][1], 1.5], az, el);
+      var X = f.X(pp[0]), Y = f.Y(pp[1]);
+      if (prev) ctx.lineTo(X, Y); else ctx.moveTo(X, Y);
+      prev = [X, Y];
+    }
+    ctx.stroke();
+
+    var end = project3([walked[walked.length - 1][0], walked[walked.length - 1][1], 1.5], az, el);
+    ctx.fillStyle = "#FFB547";
+    ctx.beginPath(); ctx.arc(f.X(end[0]), f.Y(end[1]), 5, 0, TAU); ctx.fill();
+  }
+
+  /* ---------- 미리보기: 2D 지도 그림 (matplotlib 느낌) ---------- */
+  function drawPreview2D(cv, opt) {
+    if (!cv || !cv.clientWidth || !cv.clientHeight) return;
+    var env = setup(cv), ctx = env.ctx, w = env.w, h = env.h;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+
+    var margin = { l: 46, r: 96, t: 32, b: 42 };
+    var pw = Math.max(40, w - margin.l - margin.r);
+    var ph = Math.max(40, h - margin.t - margin.b);
+    if (pw < 40 || ph < 40) return;
+
+    var all = MAP.walls.concat(MAP.path);
+    var b = bounds(all);
+    var dx = Math.max(b.maxX - b.minX, 0.5), dy = Math.max(b.maxY - b.minY, 0.5);
+    var k = Math.min(pw / dx, ph / dy) * 0.92;
+    var cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    var X = function (x) { return margin.l + pw / 2 + (x - cx) * k; };
+    var Y = function (y) { return margin.t + ph / 2 - (y - cy) * k; };
+
+    /* 격자와 눈금 */
+    ctx.strokeStyle = "#e6e6e6";
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "#4a4a4a";
+    ctx.font = "11px 'Malgun Gothic', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (var x = Math.ceil(b.minX); x <= Math.floor(b.maxX); x++) {
+      var Xp = Math.round(X(x)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(Xp, margin.t); ctx.lineTo(Xp, margin.t + ph); ctx.stroke();
+      ctx.fillText(String(x), Xp, margin.t + ph + 5);
+    }
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (var y = Math.ceil(b.minY); y <= Math.floor(b.maxY); y++) {
+      var Yp = Math.round(Y(y)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(margin.l, Yp); ctx.lineTo(margin.l + pw, Yp); ctx.stroke();
+      ctx.fillText(String(y), margin.l - 6, Yp);
+    }
+
+    /* 벽 점 */
+    ctx.fillStyle = "#111111";
+    for (var i = 0; i < MAP.walls.length; i++) {
+      ctx.fillRect(X(MAP.walls[i][0]), Y(MAP.walls[i][1]), 1.3, 1.3);
+    }
+
+    /* 시간에 따라 색이 바뀌는 경로 */
+    var path = MAP.path;
+    var step = Math.max(1, Math.ceil(path.length / 260));
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
+    for (var j = step; j < path.length; j += step) {
+      var t0 = (j - step) / (path.length - 1), t1 = j / (path.length - 1);
+      ctx.strokeStyle = palette(VIRIDIS, t1);
+      ctx.beginPath();
+      ctx.moveTo(X(path[j - step][0]), Y(path[j - step][1]));
+      ctx.lineTo(X(path[j][0]), Y(path[j][1]));
+      ctx.stroke();
+    }
+
+    /* 시작(초록 동그라미)과 끝(빨간 네모) */
+    ctx.fillStyle = "#1a9e55";
+    ctx.beginPath(); ctx.arc(X(path[0][0]), Y(path[0][1]), 6, 0, TAU); ctx.fill();
+    ctx.fillStyle = "#d63b3b";
+    ctx.fillRect(X(path[path.length - 1][0]) - 4, Y(path[path.length - 1][1]) - 4, 8, 8);
+
+    /* 축 테두리 */
+    ctx.strokeStyle = "#3c3c3c";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(margin.l + 0.5, margin.t + 0.5, pw, ph);
+
+    /* 제목 */
+    ctx.fillStyle = "#1a1a1a";
+    ctx.font = "bold 12.5px 'Malgun Gothic', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(opt.stem + " | walked " + opt.walked.toFixed(1) + " m | start-end gap " + opt.gap.toFixed(2) + " m",
+      margin.l + pw / 2, 18);
+
+    /* 축 이름 */
+    ctx.font = "11.5px 'Malgun Gothic', system-ui, sans-serif";
+    ctx.fillText("x (m)", margin.l + pw / 2, h - 8);
+    ctx.save();
+    ctx.translate(12, margin.t + ph / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText("y (m)", 0, 0);
+    ctx.restore();
+
+    /* 범례 */
+    var lx = margin.l + pw - 92, ly = margin.t + 8;
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.strokeStyle = "#cccccc";
+    ctx.lineWidth = 1;
+    ctx.fillRect(lx, ly, 86, 56);
+    ctx.strokeRect(lx + 0.5, ly + 0.5, 86, 56);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#111111";
+    ctx.fillRect(lx + 8, ly + 12, 2, 2);
+    ctx.font = "10.5px 'Malgun Gothic', system-ui, sans-serif";
+    ctx.fillText("map (walls)", lx + 18, ly + 13);
+    ctx.fillStyle = "#1a9e55";
+    ctx.beginPath(); ctx.arc(lx + 9, ly + 28, 4.5, 0, TAU); ctx.fill();
+    ctx.fillStyle = "#111111";
+    ctx.fillText("start", lx + 18, ly + 29);
+    ctx.fillStyle = "#d63b3b";
+    ctx.fillRect(lx + 5, ly + 39, 8, 8);
+    ctx.fillStyle = "#111111";
+    ctx.fillText("end", lx + 18, ly + 44);
+
+    /* 색 막대 (걸은 시간) */
+    var cbx = margin.l + pw + 26, cbw = 14, cby = margin.t, cbh = ph;
+    var grad = ctx.createLinearGradient(0, cby + cbh, 0, cby);
+    for (var g = 0; g < VIRIDIS.length; g++) {
+      grad.addColorStop(g / (VIRIDIS.length - 1), palette(VIRIDIS, g / (VIRIDIS.length - 1)));
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(cbx, cby, cbw, cbh);
+    ctx.strokeStyle = "#3c3c3c";
+    ctx.strokeRect(cbx + 0.5, cby + 0.5, cbw, cbh);
+
+    ctx.fillStyle = "#333333";
+    ctx.font = "11px 'Malgun Gothic', system-ui, sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (var v = 10; v <= 60; v += 10) {
+      var yv = cby + cbh * (1 - v / 60);
+      ctx.beginPath();
+      ctx.moveTo(cbx + cbw, yv);
+      ctx.lineTo(cbx + cbw + 4, yv);
+      ctx.stroke();
+      ctx.fillText(String(v), cbx + cbw + 7, yv);
+    }
+    ctx.save();
+    ctx.translate(cbx + cbw + 42, cby + cbh / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.textAlign = "center";
+    ctx.fillText("time (s)", 0, 0);
+    ctx.restore();
+  }
+
+  /* ---------- 미리보기: 3D 그림 (두 칸: 위에서 보기 · 옆에서 보기) ---------- */
+  function drawPreview3D(cv, opt) {
+    if (!cv || !cv.clientWidth || !cv.clientHeight) return;
+    var env = setup(cv), ctx = env.ctx, w = env.w, h = env.h;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+
+    var figW = w - 10, figH = figW * 6 / 14;
+    if (figH > h - 10) { figH = h - 10; figW = figH * 14 / 6; }
+    var fx = (w - figW) / 2, fy = (h - figH) / 2;
+
+    ctx.fillStyle = "#1a1a1a";
+    ctx.font = "bold 12.5px 'Malgun Gothic', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(opt.stem + " | height " + opt.height.toFixed(2) + " m, tilt " + opt.tilt + "° | poses: single pass", w / 2, fy + 14);
+
+    var pad = 10, gap = Math.max(16, figW * 0.05);
+    var top = fy + 42, bottom = fy + figH - 6;
+    var leftW = (figW - pad * 2 - gap) * 0.58;
+    var rightW = (figW - pad * 2 - gap) * 0.42;
+    var topH = Math.max(40, bottom - top);
+
+    drawPanel(ctx, fx + pad, top, leftW, topH,
+      "top view, height 0.3-1.8 m (walls, desks)",
+      function (x0, y0, pw, ph) {
+        var pts = MAP.cloud.filter(function (p) { return p[2] > 0.3 && p[2] < 1.8; });
+        var b = bounds(pts);
+        var s = Math.min(pw / Math.max(b.maxX - b.minX, 0.5), ph / Math.max(b.maxY - b.minY, 0.5)) * 0.94;
+        var cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+        var X = function (x) { return x0 + pw / 2 + (x - cx) * s; };
+        var Y = function (y) { return y0 + ph / 2 - (y - cy) * s; };
+        for (var i = 0; i < pts.length; i += 1) {
+          ctx.fillStyle = palette(TURBO_RGB, pts[i][2] / 2.9);
+          ctx.fillRect(X(pts[i][0]), Y(pts[i][1]), 1.1, 1.1);
+        }
+        ctx.strokeStyle = "#111111";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (var j = 0; j < MAP.path.length; j += 3) {
+          var px = X(MAP.path[j][0]), py = Y(MAP.path[j][1]);
+          if (j) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+        }
+        ctx.stroke();
+      });
+
+    drawPanel(ctx, fx + pad + leftW + gap, top, rightW, topH,
+      "side view (x vs height)",
+      function (x0, y0, pw, ph) {
+        var xs = MAP.cloud.map(function (p) { return p[0]; });
+        var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+        var s = Math.min(pw / Math.max(maxX - minX, 0.5), ph / 2.9) * 0.94;
+        var X = function (x) { return x0 + pw / 2 + (x - (minX + maxX) / 2) * s; };
+        var Y = function (z) { return y0 + ph / 2 - (z - 1.45) * s; };
+        for (var i = 0; i < MAP.cloud.length; i += 2) {
+          var p = MAP.cloud[i];
+          ctx.fillStyle = palette(TURBO_RGB, p[2] / 2.9);
+          ctx.fillRect(X(p[0]), Y(p[2]), 1.1, 1.1);
+        }
+      });
+  }
+
+  function drawPanel(ctx, x, y, pw, ph, title, draw) {
+    ctx.fillStyle = "#1a1a1a";
+    ctx.font = "11px 'Malgun Gothic', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(title, x + pw / 2, y - 6);
+
+    ctx.strokeStyle = "#eeeeee";
+    ctx.lineWidth = 1;
+    for (var i = 1; i < 5; i++) {
+      var gx = x + pw * i / 5, gy = y + ph * i / 5;
+      ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx, y + ph); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x, gy); ctx.lineTo(x + pw, gy); ctx.stroke();
+    }
+    ctx.strokeStyle = "#3c3c3c";
+    ctx.strokeRect(x + 0.5, y + 0.5, pw, ph);
+    draw(x, y, pw, ph);
+  }
+
+  /* ============================================================
+     시작
+     ============================================================ */
+  renderList();
+  renderSelected();
+  setMode("live");
+  setKind("2d");
+  set3dMode(true);
+  setHeightMode("ceiling");
+  page("home");
+
+  var resizeTimer = null;
+  window.addEventListener("resize", function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(redraw, 120);
+  });
+})();
+</script>
+</body>
+</html>

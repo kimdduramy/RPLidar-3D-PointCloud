@@ -70,9 +70,9 @@ MAIN_OPTIONS = {
     "3d": {"poses": "", "height": "", "tilt": "", "ceiling": "", "down": "", "align": ""},
 }
 MAIN_HINTS = {
-    "start": "녹화 초반을 뺄 때. 비워도 돼요",
-    "end": "비워도 돼요",
-    "blind": "가슴 앞에 들었을 때 예: 150, 210. 비워도 돼요",
+    "start": "녹화 초반을 뺄 때",
+    "end": "",
+    "blind": "가슴 앞에 들었을 때 예: 150, 210",
 }
 # 화면에 칸을 만들지 않는 옵션 (GUI가 알아서 정함)
 HIDDEN = {"2d": {"file", "no_show", "imu", "imu_start", "compare"}, "3d": {"file", "show", "imu", "imu_start", "compare", "auto_height"}}
@@ -606,7 +606,7 @@ class App:
         foot.pack(side="bottom", fill="x")
         self.log_toggle = ttk.Button(foot, text="실행 기록 펼치기", command=self.toggle_log)
         self.log_toggle.pack(side="left")
-        ttk.Button(foot, text="로그 지우기", command=self.clear_log).pack(side="right")
+        self.log_clear_btn = ttk.Button(foot, text="로그 지우기", command=self.clear_log)  # 기록을 펼쳤을 때만 보임
         self.log_last = ttk.Label(foot, text="", foreground="#555")
         self.log_last.pack(side="left", padx=10, fill="x", expand=True)
         self.logbox = ttk.Frame(self.root, padding=(12, 0))
@@ -626,10 +626,12 @@ class App:
         if self.log_open:
             self.logbox.pack(side="bottom", fill="x", before=self.body)
             self.log_toggle.configure(text="실행 기록 접기")
+            self.log_clear_btn.pack(side="right")
             self.logtext.see("end")
         else:
             self.logbox.pack_forget()
             self.log_toggle.configure(text="실행 기록 펼치기")
+            self.log_clear_btn.pack_forget()
 
     # ------------------------------------------------ 화면 바꾸기
     def show_page(self, name):
@@ -819,7 +821,6 @@ class App:
         head = ttk.Frame(page)
         head.pack(fill="x", pady=(0, 10))
         ttk.Label(head, text="녹화 파일", font=self.big_font).pack(side="left")
-        self._hint(head, "녹화를 고르면 그 파일로 할 수 있는 일이 오른쪽에 나와요.").pack(side="left", padx=12)
         ttk.Button(head, text="●  새 녹화 시작", style="Big.TButton",
                    command=lambda: self.show_page("record")).pack(side="right")
 
@@ -895,13 +896,14 @@ class App:
         self.home_3d_open = ttk.Button(b, text="3D 뷰어 열기", command=lambda: self._home_open("html"))
         self.home_3d_open.pack(side="left", padx=6)
 
-        c = self._card(self.home_cards, "핸드폰 보정 · 선택")
-        c.pack(fill="x", pady=(0, 10))
-        self.home_phone_state = ttk.Label(c, text="", wraplength=400, justify="left")
+        c = self.home_phone_card = self._card(self.home_cards, "핸드폰 보정 · 선택")  # 폰 센서가 연결된 녹화에서만 보임
+        self.home_phone_state = ttk.Label(c, text="같이 기록한 폰 센서가 연결돼 있어요. 2D·3D 화면에서 보정을 고를 수 있어요.",
+                                          wraplength=400, justify="left")
         self.home_phone_state.pack(anchor="w")
         wrap.append(self.home_phone_state)
-        ttk.Button(self.home_cards, text="폴더에서 보기", command=lambda: self.home_path and reveal_file(self.home_path)
-                   ).pack(anchor="w")
+        self.home_folder_btn = ttk.Button(self.home_cards, text="폴더에서 보기",
+                                          command=lambda: self.home_path and reveal_file(self.home_path))
+        self.home_folder_btn.pack(anchor="w")
 
         def rewrap(e):
             for lab in wrap:
@@ -986,9 +988,10 @@ class App:
             self.home_3d_state.configure(text=f"만듦 · {os.path.basename(info['html'])}", foreground="#1b7a1b")
         else:
             self.home_3d_state.configure(text="아직 안 만들었어요. 기울여 들고 걸은 녹화로 만들어요.", foreground="")
-        self.home_phone_state.configure(
-            text="같이 기록한 폰 센서가 연결돼 있어요. 2D·3D 화면에서 보정을 고를 수 있어요." if info["imu"]
-            else "이 녹화와 같이 기록한 폰 센서가 없어요. 없어도 지도는 만들 수 있어요.")
+        if info["imu"]:
+            self.home_phone_card.pack(fill="x", pady=(0, 10), before=self.home_folder_btn)
+        else:
+            self.home_phone_card.pack_forget()
         self.home_2d_open.configure(state="normal" if info["map"] else "disabled")
         self.home_3d_open.configure(state="normal" if info["html"] else "disabled")
         pic = info["map"] or info["png3d"]
@@ -1186,8 +1189,7 @@ class App:
         ttk.Label(self.rec_name_row, text="파일 이름").pack(side="left")
         self.live_name = tk.StringVar(value="")
         ttk.Entry(self.rec_name_row, textvariable=self.live_name, width=52, font=self.bold_font).pack(side="left", padx=6)
-        ttk.Label(self.rec_name_row, text="직접 고쳐도 돼요 (예: walk20)",
-                  foreground="#777").pack(side="left")
+        ttk.Label(self.rec_name_row, text="직접 고쳐도 돼요", foreground="#777").pack(side="left")
 
         self.rec_bar_rp = ttk.Frame(mapf, padding=(0, 8))
         self.rec_bar_rp.grid(row=1, column=0, sticky="we")
@@ -1224,9 +1226,6 @@ class App:
         self.go2d_btn.pack(fill="x", pady=(8, 0))
         self.go3d_btn = ttk.Button(self.live_pi, text="한 번 걸은 녹화로 3D 만들기", command=self.go_3d, state="disabled")
         self.go3d_btn.pack(fill="x", pady=(6, 0))
-        self.pi_files_btn = ttk.Button(self.live_pi, text="파이에 있는 다른 녹화 가져오기…", command=self.pi_pick_files,
-                                       state="disabled")
-        self.pi_files_btn.pack(fill="x", pady=(6, 0))
 
         self.live_rp = self._card(side, "재생할 녹화")
         self.live_rp.pack(fill="x")
@@ -1888,10 +1887,9 @@ class App:
                 self.q.put(("ui", self._pi_status, st))
             time.sleep(1.5)
 
-    def _pi_buttons(self, start, stop, files, update):
+    def _pi_buttons(self, start, stop, update):
         self.pi_start_btn.configure(state="normal" if start else "disabled")
         self.pi_stop_btn.configure(state="normal" if stop else "disabled")
-        self.pi_files_btn.configure(state="normal" if files else "disabled")
         b = getattr(self, "pi_update_btn", None)
         if b is not None and b.winfo_exists():
             b.configure(state="normal" if update else "disabled")
@@ -1911,7 +1909,7 @@ class App:
                            f"파이 전원과 핫스팟 연결을 확인하세요 (주소 {host}). "
                            "처음이면 맨 위 [처음 설정…]을 눌러요.")
             self.pi_state.configure(text="")
-            self._pi_buttons(False, False, False, False)
+            self._pi_buttons(False, False, False)
             return
         self.pi_ok = True
         self._set_conn("● 파이 연결됨", "#1b7a1b", f"주소 {host} · 조종 프로그램 응답함")
@@ -1930,7 +1928,7 @@ class App:
         self.pi_recording = st["recording"]
         busy = st.get("updating") or self.pi_busy
         self._pi_buttons(start=not (self.pi_recording or busy), stop=self.pi_recording and not self.pi_busy,
-                         files=not busy, update=not (self.pi_recording or busy))
+                         update=not (self.pi_recording or busy))
         if self.pi_recording:
             el = int(st.get("elapsed") or 0)
             self.pi_state.configure(text=f"● 녹화 중  {el // 60}분 {el % 60:02d}초  —  {st.get('name')}",
@@ -2329,9 +2327,8 @@ class App:
             self.rec_name_row.grid_remove()
         if live:
             steps = ("순서\n"
-                     "1. 왼쪽 위 파이 칸이 '● 파이 연결됨'인지 확인\n"
-                     "2. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지\n"
-                     "3. [■ 녹화 끝] → 파일이 저절로 들어와요\n\n"
+                     "1. [● 녹화 시작] → 폰 사용 시 출발 신호까지 정지. 폰 없이 찍으면 첫 점이 뜬 뒤 3초 정지\n"
+                     "2. [■ 녹화 끝]\n\n"
                      "와이파이가 끊겨도 파이 녹화 파일은 그대로 저장돼요.")
         else:
             self._set_conn("○ 파이 안 씀 (녹화 재생)", "#777", "라이다 없이 예전 녹화를 다시 보여줘요.")
@@ -2339,8 +2336,7 @@ class App:
                      "1. 재생할 녹화 고르기 (walk17이 가장 잘 된 녹화)\n"
                      "2. [▶ 재생 시작]\n"
                      "3. [일시정지]로 멈추고, 시간 막대를 끌어 원하는 순간으로 가요\n"
-                     "4. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작\n\n"
-                     "녹화 목록의 [▶ 시간 순서로 다시 보기]를 눌러도 여기로 와요.")
+                     "4. 다른 녹화로 바꾸려면 [■ 재생 끝] 후 다시 시작")
         if self.live_kind.get() == "3d":
             steps = steps.split("\n\n")[0]  # 3D 설정 칸이 있어서 자리가 모자라요. 순서만 보여줘요
         self.rec_steps.configure(text=steps)
@@ -2589,8 +2585,7 @@ class App:
         self.nb.add(sf, text="2D 지도")
         f = sf.inner
         f.columnconfigure(1, weight=1)
-        ttk.Label(f, text="수평으로 들고 걸은 녹화로 2D 지도와 걸어간 경로를 만들어요 (laptop/slam2d.py).",
-                  foreground="#555").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        ttk.Label(f, text="아래 칸은 모두 비워도 돼요.", foreground="#555").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
         self.file2d = tk.StringVar()
         self._file_row(f, 1, "녹화 파일", self.file2d, self._recordings,
                        [("녹화 파일", "*.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")], self._picked_2d)
@@ -2750,9 +2745,9 @@ class App:
         self.down3d = tk.StringVar(value="0")
         dbox = ttk.LabelFrame(f, text="아래로 숙인 쪽", padding=8)
         dbox.grid(row=5, column=0, columnspan=3, sticky="we", pady=(10, 0))
-        ttk.Radiobutton(dbox, text="라이다 0° 표시(삼각형) 쪽  (--down 0)", value="0",
+        ttk.Radiobutton(dbox, text="라이다 0° 표시(삼각형) 쪽", value="0",
                         variable=self.down3d).pack(anchor="w")
-        ttk.Radiobutton(dbox, text="반대쪽  (--down 180)", value="180", variable=self.down3d).pack(anchor="w")
+        ttk.Radiobutton(dbox, text="반대쪽", value="180", variable=self.down3d).pack(anchor="w")
         ttk.Label(dbox, text="라이다 본체의 삼각형을 기준으로 골라요. 폰·태블릿은 자동 감지해요.",
                   foreground="#555").pack(anchor="w")
 
