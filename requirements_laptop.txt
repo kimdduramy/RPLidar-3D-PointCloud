@@ -1,7 +1,8 @@
-# 노트북용 (보기 + 합치기). open3d는 Python 3.10~3.12 권장
+# 노트북용 (2D 지도, 3D, AI 검사). Python 3.15에서도 설치돼요.
+# open3d는 여기 넣지 않아요: Python 3.15용이 없어서 이 파일 전체 설치가 실패해요.
+# open3d가 필요하면(--show 창, Python 3.10~3.12): py -m pip install -r requirements_open3d.txt
 numpy
 scipy        # 2D 지도(slam2d.py)
 matplotlib
 pyyaml
 scikit-learn # AI 품질 검사(quality.py). 설치가 안 되면 규칙으로만 검사
-open3d       # 3D 보기/합치기 (2D 지도만 할 거면 없어도 됨)

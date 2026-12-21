@@ -1356,7 +1356,7 @@ class App:
         self.map_last = None
         self.map_view = None
         self.map_fail = 0
-        self.map_np = np.zeros((0, 3))
+        self.map_np = None if np is None else np.zeros((0, 3))  # numpy가 없어도 GUI는 켜지게
         self.map_img = None
 
     def _phone_cue(self, state, text):
@@ -1509,6 +1509,10 @@ class App:
             msg = ("[▶ 재생 시작]을 누르면 지도가 그려져요" if self.live_mode.get() == "replay"
                    else "실시간 지도가 꺼져 있어요\n[● 녹화 시작]을 누르면 저절로 켜져요")
             cv.create_text(w / 2, h / 2, text=msg, fill=MAP_DIM, font=self.big_font, justify="center")
+            return
+        if self._is3d() and np is None:
+            cv.create_text(w / 2, h / 2, fill="#ffb4ab", font=self.big_font, justify="center",
+                           text="3D 지도에는 numpy가 필요해요\n명령 프롬프트에서: py -m pip install -r requirements_laptop.txt")
             return
         if self._is3d():
             self._map_draw3d(refit)
