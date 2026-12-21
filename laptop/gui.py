@@ -47,7 +47,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 import phyphox
-import github_upload  # noqa: E402
+import github_download  # noqa: E402
 import gui_options  # noqa: E402
 try:
     from chungmi import naming  # noqa: E402
@@ -492,14 +492,8 @@ class App:
             except BaseException as e:  # SystemExit 포함
                 self.opt_err[key] = f"{type(e).__name__}: {e}"
 
-        self.gh_auto = tk.BooleanVar(value=bool(self.settings.get("github_auto", True)))
-        self.gh_results = tk.BooleanVar(value=bool(self.settings.get("github_results", False)))
-        self.gh_busy = self.gh_again = False
-        self.gh_live_path = None
-        self.gh_cancel = threading.Event()
         self._build()
         self._load_tab_settings()
-        root.after(5000, self._gh_tick)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self._poll)
         self.pi_host.trace_add("write", lambda *_: setattr(self, "pi_host_cache", self.pi_host.get().strip()))
@@ -797,7 +791,6 @@ class App:
     def _phone_done(self, result):
         self.phone_stop = None
         self._sensor_display()
-        self.gh_upload(None, quiet=True)
         self.hdr_phone.configure(text="○ 핸드폰 센서 안 씀", foreground="#666")
         self.phone_entry.configure(state="normal")
         self.phone_start_btn.configure(state="normal")
@@ -831,7 +824,7 @@ class App:
         lb = ttk.Frame(left)
         lb.pack(side="bottom", fill="x", pady=8)
         lb.columnconfigure((0, 1), weight=1, uniform="lb")
-        ttk.Button(lb, text="파이에서 가져오기…", command=self.pi_pick_files).grid(row=0, column=0, sticky="we")
+        ttk.Button(lb, text="깃허브에서 가져오기…", command=self.gh_pick_files).grid(row=0, column=0, sticky="we")
         ttk.Button(lb, text="다른 파일 열기…", command=self._home_open_file).grid(row=0, column=1, sticky="we",
                                                                          padx=(6, 0))
         ttk.Button(lb, text="모든 결과 파일 보기", command=lambda: self.goto(self.tabres)).grid(
@@ -1797,39 +1790,8 @@ class App:
         self._hint(s5, "핸드폰 와이파이를 노트북 핫스팟에 연결해요. 모바일 데이터는 꺼 두면 헷갈리지 않아요.\n"
                    "주소는 녹화 화면의 '핸드폰으로 지도 보기' 칸에 나와요.", 560).pack(anchor="w")
 
-        s7 = self._card(f, "6  깃허브 자동 기록 (선택)")
-        s7.grid(row=6, column=0, sticky="we", pady=(0, 8))
-        s7.columnconfigure(1, weight=1)
-        choices = ttk.Frame(s7)
-        choices.grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(choices, text="공개 저장소예요. 실내 구조와 측정 시각을 누구나 볼 수 있어요.",
-                  foreground="#a04000").pack(anchor="w")
-        ttk.Checkbutton(choices, text="녹화 원본과 연결된 폰 기록 자동 올리기", variable=self.gh_auto,
-                        command=self._gh_changed).pack(anchor="w")
-        ttk.Checkbutton(choices, text="2D·3D 결과와 실시간 예비 녹화도 함께 올리기", variable=self.gh_results,
-                        command=self._gh_changed).pack(anchor="w")
-        ttk.Label(s7, text="토큰").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.gh_token = tk.StringVar(value=github_upload.load_token())
-        ttk.Entry(s7, textvariable=self.gh_token, show="•", width=40).grid(row=1, column=1, sticky="we", padx=6,
-                                                                         pady=(6, 0))
-        ttk.Button(s7, text="저장하고 연결 확인", command=self.gh_check).grid(row=1, column=2, sticky="w", pady=(6, 0))
-        self.gh_state = ttk.Label(s7, text="", foreground="#555", wraplength=540)
-        self.gh_state.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        self.gh_retry_btn = ttk.Button(s7, text="못 올린 파일 다시 올리기", command=lambda: self.gh_upload(None))
-        self.gh_retry_btn.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Button(s7, text="깃허브 기록 보기", command=self._gh_open).grid(row=3, column=2, sticky="w")
-        self._hint(s7, f"올리는 곳: 깃허브 저장소의 '{github_upload.BRANCH}' 브랜치 → {github_upload.FOLDER}/날짜/ "
-                   "폴더예요. 두 칸을 모두 체크하면 새로 만든 지도, 경로, 3D 점과 비교 화면도 올라가요.\n"
-                   "본인 계정에서 토큰 만들기 · github.com → Settings → Developer settings → "
-                   "Fine-grained tokens → Generate new token → Repository access: 이 저장소만 → "
-                   "Permissions: Contents = Read and write → 만든 토큰을 위에 붙여넣기.\n"
-                   "토큰은 github_token.txt에 평문으로 저장돼요. 이 파일과 토큰은 공유하지 마세요. "
-                   "인터넷이 없으면 기억해 뒀다가 다음에 올려요.", 560).grid(
-            row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        self._gh_show_state()
-
         s6 = self._card(f, "파이 관리 (필요할 때만)")
-        s6.grid(row=7, column=0, sticky="we", pady=(0, 8))
+        s6.grid(row=6, column=0, sticky="we", pady=(0, 8))
         s6.columnconfigure(1, weight=1)
         self.pi_update_btn = ttk.Button(s6, text="파이 코드 업데이트", command=self.pi_update,
                                         state="normal" if (self.pi_ok and not self.pi_recording) else "disabled")
@@ -1842,10 +1804,10 @@ class App:
         ttk.Button(s6, text="실시간 지도만 켜기", command=self._live_only).grid(row=3, column=0, columnspan=3,
                                                                        sticky="w", pady=(6, 0))
         self._hint(s6, "버튼이 안 될 때: [실시간 지도만 켜기] → ssh로 파이에 접속해서 직접 명령을 붙여 넣기 → "
-                   "끝낼 때 Ctrl + C. 녹화 파일은 녹화 목록의 [파이에서 가져오기…]나 scp로 가져와요.",
+                   "끝낼 때 Ctrl + C. 녹화 파일은 scp로 가져와요.",
                    560).grid(row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
-        ttk.Button(f, text="닫기", command=w.destroy).grid(row=8, column=0, sticky="e", pady=(4, 0))
+        ttk.Button(f, text="닫기", command=w.destroy).grid(row=7, column=0, sticky="e", pady=(4, 0))
 
     def _live_only(self):
         if self.live_mode.get() != "live":
@@ -2019,7 +1981,7 @@ class App:
                 self.live_name.set(f"{m.group(1)}{int(m.group(2)) + 1:0{len(m.group(2))}d}")
         if not name:
             self.pi_busy = False
-            self.log("파이에서 저장된 파일 이름을 못 찾았어요 — [파이 녹화 파일 가져오기…]로 가져오세요", "warn")
+            self.log("파이에서 저장된 파일 이름을 못 찾았어요 — scp로 가져오세요 (처음 설정 → 파이 관리)", "warn")
             return
         self.pi_download(name, pairing=(self.pair_phone, self.anchors))
         self.pair_phone = None
@@ -2062,135 +2024,13 @@ class App:
                 except (OSError, ValueError, KeyError, TypeError) as e:
                     self.log(f"[스마트폰] 자동 시간 연결 실패 · {e}", "warn")
             self._pi_downloaded(res)
-            if not isinstance(res, Exception) and not res[1]:
-                self.gh_upload(res[0])
             if after and not isinstance(res, Exception):
                 after()
         self._bg(work, done)
 
-    # ---------------- 깃허브 자동 기록 (laptop/github_upload.py)
+    # ---------------- 깃허브에서 가져오기 (laptop/github_download.py)
     def _gh_open(self):
-        webbrowser.open(f"https://github.com/{github_upload.REPO}/tree/{github_upload.BRANCH}/{github_upload.FOLDER}")
-
-    def _gh_changed(self):
-        self.gh_cancel.set()
-        self.save_settings()
-        self._gh_show_state()
-        self.gh_upload(None, quiet=True)
-
-    def _gh_tick(self):
-        if not self.closing:
-            self.root.after(60000, self._gh_tick)
-            if not self.gh_busy:
-                self.gh_upload(None, quiet=True)
-
-    def _gh_show_state(self, text=None, color="#555"):
-        if not (self.setup_win is not None and self.setup_win.winfo_exists() and hasattr(self, "gh_state")):
-            return
-        if text is None:
-            raw = len(github_upload.pending())
-            results = len(github_upload.pending_results())
-            if not github_upload.load_token():
-                text, color = "토큰을 입력하고 저장하세요.", "#b05000"
-            elif not self.gh_auto.get():
-                text, color = "○ 자동 기록 꺼짐 · 첫 번째 칸을 체크하면 켜져요.", "#777"
-            elif self.gh_busy:
-                text, color = "깃허브에 올리는 중…", "#b05000"
-            else:
-                text = "● 자동 기록 켜짐 · " + ("원본과 결과" if self.gh_results.get() else "원본만")
-                color = "#1b7a1b"
-            if raw or results:
-                text += f" · 대기 중인 원본 {raw}건, 결과 {results}건"
-        self.gh_state.configure(text=text, foreground=color)
-
-    def gh_check(self):
-        tok = self.gh_token.get().strip()
-        if not tok:
-            messagebox.showwarning("깃허브", "토큰을 붙여넣어 주세요.", parent=self.setup_win or self.root)
-            return
-        self._gh_show_state("확인하는 중…", "#b05000")
-
-        def done(res):
-            if isinstance(res, Exception):
-                self._gh_show_state(f"✖ {res}", ERR_FG)
-                self.log(f"[깃허브] 연결 안 됨: {res}", "err")
-            else:
-                try:
-                    github_upload.save_token(tok)
-                except OSError as e:
-                    self._gh_show_state(f"토큰 저장 실패 · {e}", ERR_FG)
-                    return
-                self.save_settings()
-                self._gh_show_state(f"● {res}", "#1b7a1b")
-                self.log(f"[깃허브] {res}", "ok")
-                self.gh_upload(None, quiet=True)
-        self._bg(lambda: github_upload.check(tok), done)
-
-    def _gh_result(self, kind, base, compare=False, lines=()):
-        if not (self.gh_auto.get() and self.gh_results.get() and github_upload.load_token()):
-            return
-        try:
-            # 구간 번호만 받아 현재 녹화 옆에서 만든 경로를 구성한다.
-            parts = [m[1] for line in lines
-                     if (m := re.fullmatch(r"  별도 구간 저장 · .+_part([0-9]+)_3d[.]html", line))]
-            files = [Path(base)] if kind == "live" else github_upload.result_files(kind, base, compare, parts)
-            github_upload.queue_results(kind, files)
-            self.log(f"[깃허브] {kind} 결과 {len(files)}개 대기 · {files[0].name}")
-            self.gh_upload(None, quiet=True)
-        except (OSError, ValueError, github_upload.UploadError) as e:
-            self.log(f"[깃허브] 결과를 대기 목록에 저장하지 못했어요 · {e}", "err")
-
-    def gh_upload(self, path, quiet=False):
-        """기록을 먼저 남긴 뒤 한 번에 하나의 작업자만 업로드한다."""
-        if not self.gh_auto.get() or not github_upload.load_token():
-            if not quiet:
-                self._gh_show_state()
-            return
-        include = self.gh_results.get()
-        try:
-            if path is not None:
-                github_upload.enqueue(path)
-                self.log(f"[깃허브] 녹화 대기 · {os.path.basename(path)}")
-            if self.gh_busy:
-                self.gh_again = True
-                return
-            if not github_upload.pending() and not (include and github_upload.pending_results()):
-                if not quiet:
-                    self._gh_show_state()
-                return
-        except (OSError, ValueError) as e:
-            self.log(f"[깃허브] 대기 목록 확인 실패 · {e}", "err")
-            return
-        self.gh_busy = True
-        self._gh_show_state()
-        self.gh_cancel = cancel = threading.Event()
-        phone = absp(self.phone_path.get()) if self.phone_stop and self.phone_path.get() else None
-        last = self.pi_note
-
-        def work():
-            msgs = []
-            n, left = github_upload.upload_with_queue(None, emit=msgs.append, results=include,
-                                                      active_phone=phone, enabled=lambda: not cancel.is_set(), gui=True)
-            return n, left, msgs
-
-        def done(res):
-            self.gh_busy = False
-            if isinstance(res, Exception):
-                self.log(f"[깃허브] 오류 · {res}", "err")
-            else:
-                n, left, msgs = res
-                for m in msgs:
-                    self.log("[깃허브]" + m.replace("  깃허브:", ""), "warn" if "못 올" in m else "ok")
-                if last and self.pi_note == last and n and not left and any(
-                        f" {os.path.basename(last)} · 녹화 " in m for m in msgs):
-                    self.pi_saved.configure(text=f"방금 저장: {last}  · 깃허브 ✔")
-                if n:
-                    self.log(f"[깃허브] {n}건 확인 완료 · 남은 작업 {left}건", "ok")
-            self._gh_show_state()
-            if self.gh_again:
-                self.gh_again = False
-                self.gh_upload(None, quiet=True)
-        self._bg(work, done)
+        webbrowser.open(f"https://github.com/{github_download.REPO}/tree/{github_download.BRANCH}/{github_download.FOLDER}")
 
     def _pi_downloaded(self, res):
         self.pi_busy = False
@@ -2212,39 +2052,74 @@ class App:
         if self.page == "home":
             self.refresh_home(select=path)
 
-    def pi_pick_files(self):
-        def got(res):
-            if isinstance(res, Exception):
-                messagebox.showwarning("파일 가져오기", "파이와 연결이 안 돼요.", parent=self.root)
+    def gh_pick_files(self):
+        """깃허브 recordings 브랜치에 올라간 녹화를 골라서 노트북 data/로 받기"""
+        if getattr(self, "gh_busy", False):
+            return
+        self.gh_busy = True
+        self.log("[깃허브] 녹화 목록 받는 중…")
+
+        def got(files):
+            self.gh_busy = False
+            if isinstance(files, Exception):
+                self.log(f"[깃허브] 목록을 받지 못했어요 · {files}", "err")
+                messagebox.showwarning("깃허브에서 가져오기", f"목록을 받지 못했어요.\n{files}", parent=self.root)
                 return
-            files = [x for x in res.get("files", []) if not x["name"].endswith(".part")]
-            if not files:
-                messagebox.showinfo("파일 가져오기", "파이 data/ 에 녹화 파일이 없어요.", parent=self.root)
+            names = github_download.recordings(files)
+            if not names:
+                messagebox.showinfo("깃허브에서 가져오기", "깃허브에 녹화 파일이 없어요.", parent=self.root)
                 return
-            import time
             win = tk.Toplevel(self.root)
-            win.title("파이 녹화 파일")
+            win.title("깃허브 녹화 파일")
             win.transient(self.root)
-            ttk.Label(win, text="가져올 파일을 고르세요 (최신이 위, 여러 개 선택 가능)", padding=6).pack(anchor="w")
-            lb = tk.Listbox(win, selectmode="extended", width=52, height=min(15, len(files)), font=self.log_font)
-            for x in files:
-                lb.insert("end", f"{x['name']}   {x['size'] / 1e6:.1f} MB   "
-                                 f"{time.strftime('%m-%d %H:%M', time.localtime(x['mtime']))}")
-            lb.pack(fill="both", expand=True, padx=6)
+            ttk.Label(win, text="가져올 녹화를 고르세요 (최신 날짜가 위, 여러 개 선택 가능)\n"
+                      "폰 기록이 연결된 녹화는 폰 기록도 같이 와요.", padding=6).pack(anchor="w")
+            box = ttk.Frame(win)
+            box.pack(fill="both", expand=True, padx=6)
+            lb = tk.Listbox(box, selectmode="extended", width=60, height=min(18, len(names)), font=self.log_font)
+            sb = ttk.Scrollbar(box, orient="vertical", command=lb.yview)
+            lb.configure(yscrollcommand=sb.set)
+            lb.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            for n in names:
+                lb.insert("end", f"{n}   {files[n] / 1e6:.1f} MB")
             lb.selection_set(0)
 
             def ok():
-                names = [files[i]["name"] for i in lb.curselection()]
+                picked = [names[i] for i in lb.curselection()]
                 win.destroy()
-                self._download_many(names)
+                if picked:
+                    self._gh_download(picked, files)
             ttk.Button(win, text="노트북으로 가져오기", command=ok).pack(pady=6)
 
-        self._bg(lambda: self._pi_call("GET", "/status?since=999999999", timeout=3), got)
+        self._bg(github_download.list_files, got)
 
-    def _download_many(self, names):
-        """파일을 하나씩 차례로 가져옴"""
-        if names:
-            self.pi_download(names[0], after=lambda: self._download_many(names[1:]))
+    def _gh_download(self, names, files):
+        self.gh_busy = True
+        self.log(f"[깃허브] {len(names)}개 가져오는 중…")
+
+        def work():
+            msgs, last = [], None
+            for n in names:
+                msgs.append(f"가져오는 중 · {n}")
+                last = github_download.download(n, files, emit=msgs.append)
+            return last, msgs
+
+        def done(res):
+            self.gh_busy = False
+            if isinstance(res, Exception):
+                self.log(f"[깃허브] 가져오지 못했어요 · {res}", "err")
+                messagebox.showwarning("깃허브에서 가져오기", f"가져오지 못했어요.\n{res}", parent=self.root)
+                return
+            last, msgs = res
+            for m in msgs:
+                self.log("[깃허브] " + m.strip(), "ok" if "✔" in m else None)
+            self.log("[깃허브] 가져오기 끝 · 녹화 목록에서 골라 2D·3D를 만들어요", "ok")
+            if last:
+                self.home_path = last
+                if self.page == "home":
+                    self.refresh_home(select=last)
+        self._bg(work, done)
 
     def pi_update(self):
         if not messagebox.askyesno("파이 코드 업데이트", "파이에서 git pull로 최신 코드를 받아요.\n"
@@ -2442,13 +2317,6 @@ class App:
         self.live_browser_btn.configure(state="normal" if on else "disabled")
 
     def _live_line(self, line):
-        started = re.fullmatch(r"  새 녹화 받는 중 → 예비 저장 data[/\\](live_[0-9_]+[.]csv)", line)
-        if started:
-            self.gh_live_path = os.path.join(ROOT, "data", started[1])
-        saved = re.match(r"  저장됨: data[/\\](live_[0-9_]+[.]csv)  →", line)
-        if saved:
-            self.gh_live_path = None
-            self._gh_result("live", os.path.join(ROOT, "data", saved[1]))
         if line.startswith("IMU_SYNC "):
             if self.pair_phone:
                 _, session, n, t, received = line.split()
@@ -2659,7 +2527,6 @@ class App:
     def _done_2d(self, code, lines, base, compare=False):
         if code != 0:
             return
-        self._gh_result("2D", base, compare)
         summary = next((ln.strip() for ln in lines if "걸은 거리" in ln and "시작-끝 거리" in ln), "")
         warn = [ln.strip() for ln in lines if ln.strip().startswith("⚠")]
         self._set_preview(self.tab2d, base + "_map.png", summary.replace(" | ", "\n"), "\n".join(warn))
@@ -2902,7 +2769,6 @@ class App:
         self._picked_3d()
         if code != 0:
             return
-        self._gh_result("3D", base, compare, lines)
         main = next((ln.strip() for ln in lines if ln.startswith("높이 ") and "기울기" in ln), "")
         m = next((re.search(r"천장 높이 약 [\d.]+ ?m", ln) for ln in lines if ln.startswith("확인용:")), None)
         route = next((ln.strip() for ln in lines if ln.startswith("추정 경로 ·")), "")
@@ -2923,7 +2789,7 @@ class App:
     def _tab_results(self):
         f = ttk.Frame(self.nb, padding=8)
         self.nb.add(f, text="결과")
-        ttk.Label(f, text="처음 설정 → 6 깃허브 자동 기록에서 두 칸을 체크하면 앞으로 만든 결과도 올라가요.",
+        ttk.Label(f, text="예전에 깃허브에 올라간 녹화와 결과는 아래 버튼으로 볼 수 있어요.",
                   foreground="#555", wraplength=600).pack(anchor="w")
         ttk.Button(f, text="깃허브 기록 보기", command=self._gh_open).pack(anchor="w")
         bar = ttk.Frame(f)
@@ -3209,8 +3075,6 @@ class App:
     def save_settings(self):
         s = self.settings
         s["geometry"] = self.root.geometry()
-        s["github_auto"] = self.gh_auto.get()
-        s["github_results"] = self.gh_results.get()
         s["live"] = {"mode": self.live_mode.get(), "name": self.live_name.get(), "file": self.live_file.get(),
                      "speed": self.live_speed.get(), "loop": self.live_loop.get(),
                      "pi_host": self.pi_host.get(), "pi_user": self.pi_user.get(),
@@ -3248,12 +3112,6 @@ class App:
             self.phone_stop.set()
         self.closing = True
         self.live_stop(wait=True)
-        # 창을 닫는 동안에는 마지막 저장 알림이 화면에 전달되지 않는다.
-        if self.gh_live_path and self.gh_auto.get() and self.gh_results.get() and github_upload.load_token():
-            try:
-                github_upload.queue_results("live", [self.gh_live_path])
-            except (OSError, github_upload.UploadError) as e:
-                messagebox.showwarning("예비 녹화", f"깃허브 대기 사본 저장 실패 · {e}", parent=self.root)
         proc = self.proc
         if proc is not None and proc.poll() is None:  # 실행 중이면 끝내고 닫기
             proc.terminate()
