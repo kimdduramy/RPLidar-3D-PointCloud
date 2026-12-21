@@ -11,6 +11,16 @@
 
 ---
 
+## 2026-12-21 · `pip install -r requirements_laptop.txt`가 통째로 실패함 (해결)
+
+- **증상** · 노트북(Python 3.15)에서 설치하면 `No matching distribution found for open3d`가 나오고 numpy까지 아무것도 설치되지 않았어요. 그래서 바로 아래 기록의 numpy 오류가 생겼어요.
+- **원인** · open3d는 Python 3.15용 파일이 없어요. pip는 목록 중 하나라도 못 찾으면 나머지도 설치하지 않아요.
+- **해결** · open3d를 `requirements_laptop.txt`에서 빼서 `requirements_open3d.txt`로 옮겼어요. open3d는 선택 기능(`--show`)에만 쓰니까 없어도 GUI, 2D 지도, html 3D는 동작해요.
+- **확인** · 사용자 노트북의 pip 출력에서 numpy, scipy, matplotlib, pyyaml, scikit-learn은 cp315용 파일을 찾았고 open3d만 없었어요. 고친 파일로 다시 설치한 결과는 아직 확인하지 않았어요.
+- **교훈** · 선택 패키지는 기본 requirements 파일에 넣지 않아요.
+
+---
+
 ## 2026-12-21 · numpy가 없으면 GUI가 켜지자마자 꺼짐 (해결)
 
 - **증상** · `gui.py`를 실행하면 `AttributeError: 'NoneType' object has no attribute 'zeros'` (`_map_reset`)가 나고 GUI가 꺼졌어요.
