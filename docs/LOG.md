@@ -11,6 +11,17 @@
 
 ---
 
+## 2026-12-21 · numpy가 없으면 GUI가 켜지자마자 꺼짐 (해결)
+
+- **증상** · `gui.py`를 실행하면 `AttributeError: 'NoneType' object has no attribute 'zeros'` (`_map_reset`)가 나고 GUI가 꺼졌어요.
+- **원인** · numpy가 설치되지 않은 노트북이었어요. `gui.py`는 numpy가 없으면 `np = None`으로 두고 GUI는 켜지게 만들었는데, [새 녹화 시작] 화면을 만들 때 부르는 `_map_reset`이 numpy를 바로 써서 꺼졌어요.
+- **[새 녹화 시작] 지도 칸** · 이전: numpy가 없으면 GUI 자체가 안 켜졌어요. 바꾼 뒤: GUI는 켜지고, 2D 지도는 그대로 그려지고, 3D 보기를 고르면 지도 칸에 "3D 지도에는 numpy가 필요해요" 와 설치 명령을 보여줘요.
+- **해결 방법(사용자)** · `py -m pip install -r requirements_laptop.txt` 로 numpy를 설치하면 3D 지도도 보여요.
+- **확인** · `python -m pyflakes laptop rpi chungmi` 통과. 이 작업 환경에는 tkinter가 없어 GUI 화면은 띄워 보지 못했어요 (모의 시험 안 함, 실제 장비에서도 아직 확인 안 함).
+- **교훈** · 없을 수도 있는 패키지는 GUI를 만드는 코드(시작할 때 바로 실행되는 곳)에서 쓰면 안 돼요. 쓰는 곳마다 `np is None`을 확인해요.
+
+---
+
 ## 2026-12-18 · GUI에 남아 있던 군더더기를 정리함 (미리보기 html도 같이)
 
 - **증상** · 기능이 바뀌면서 중복 버튼, 반복되는 "비워도 돼요", 내부 옵션 이름, 폰이 없어도 보이는 칸이 남아 화면이 복잡했어요.
