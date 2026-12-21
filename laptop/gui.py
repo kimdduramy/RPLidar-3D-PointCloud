@@ -48,6 +48,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 import phyphox
 import github_upload  # noqa: E402
+import github_download  # noqa: E402
 import gui_options  # noqa: E402
 try:
     from chungmi import naming  # noqa: E402
@@ -831,7 +832,7 @@ class App:
         lb = ttk.Frame(left)
         lb.pack(side="bottom", fill="x", pady=8)
         lb.columnconfigure((0, 1), weight=1, uniform="lb")
-        ttk.Button(lb, text="파이에서 가져오기…", command=self.pi_pick_files).grid(row=0, column=0, sticky="we")
+        ttk.Button(lb, text="깃허브에서 가져오기…", command=self.gh_pick_files).grid(row=0, column=0, sticky="we")
         ttk.Button(lb, text="다른 파일 열기…", command=self._home_open_file).grid(row=0, column=1, sticky="we",
                                                                          padx=(6, 0))
         ttk.Button(lb, text="모든 결과 파일 보기", command=lambda: self.goto(self.tabres)).grid(
@@ -1842,7 +1843,7 @@ class App:
         ttk.Button(s6, text="실시간 지도만 켜기", command=self._live_only).grid(row=3, column=0, columnspan=3,
                                                                        sticky="w", pady=(6, 0))
         self._hint(s6, "버튼이 안 될 때: [실시간 지도만 켜기] → ssh로 파이에 접속해서 직접 명령을 붙여 넣기 → "
-                   "끝낼 때 Ctrl + C. 녹화 파일은 녹화 목록의 [파이에서 가져오기…]나 scp로 가져와요.",
+                   "끝낼 때 Ctrl + C. 녹화 파일은 scp로 가져와요.",
                    560).grid(row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
         ttk.Button(f, text="닫기", command=w.destroy).grid(row=8, column=0, sticky="e", pady=(4, 0))
@@ -2019,7 +2020,7 @@ class App:
                 self.live_name.set(f"{m.group(1)}{int(m.group(2)) + 1:0{len(m.group(2))}d}")
         if not name:
             self.pi_busy = False
-            self.log("파이에서 저장된 파일 이름을 못 찾았어요 — [파이 녹화 파일 가져오기…]로 가져오세요", "warn")
+            self.log("파이에서 저장된 파일 이름을 못 찾았어요 — scp로 가져오세요 (처음 설정 → 파이 관리)", "warn")
             return
         self.pi_download(name, pairing=(self.pair_phone, self.anchors))
         self.pair_phone = None
@@ -2212,39 +2213,74 @@ class App:
         if self.page == "home":
             self.refresh_home(select=path)
 
-    def pi_pick_files(self):
-        def got(res):
-            if isinstance(res, Exception):
-                messagebox.showwarning("파일 가져오기", "파이와 연결이 안 돼요.", parent=self.root)
+    def gh_pick_files(self):
+        """깃허브 recordings 브랜치에 올라간 녹화를 골라서 노트북 data/로 받기 (토큰 필요 없음)"""
+        if getattr(self, "gh_getting", False):
+            return
+        self.gh_getting = True
+        self.log("[깃허브] 녹화 목록 받는 중…")
+
+        def got(files):
+            self.gh_getting = False
+            if isinstance(files, Exception):
+                self.log(f"[깃허브] 목록을 받지 못했어요 · {files}", "err")
+                messagebox.showwarning("깃허브에서 가져오기", f"목록을 받지 못했어요.\n{files}", parent=self.root)
                 return
-            files = [x for x in res.get("files", []) if not x["name"].endswith(".part")]
-            if not files:
-                messagebox.showinfo("파일 가져오기", "파이 data/ 에 녹화 파일이 없어요.", parent=self.root)
+            names = github_download.recordings(files)
+            if not names:
+                messagebox.showinfo("깃허브에서 가져오기", "깃허브에 녹화 파일이 없어요.", parent=self.root)
                 return
-            import time
             win = tk.Toplevel(self.root)
-            win.title("파이 녹화 파일")
+            win.title("깃허브 녹화 파일")
             win.transient(self.root)
-            ttk.Label(win, text="가져올 파일을 고르세요 (최신이 위, 여러 개 선택 가능)", padding=6).pack(anchor="w")
-            lb = tk.Listbox(win, selectmode="extended", width=52, height=min(15, len(files)), font=self.log_font)
-            for x in files:
-                lb.insert("end", f"{x['name']}   {x['size'] / 1e6:.1f} MB   "
-                                 f"{time.strftime('%m-%d %H:%M', time.localtime(x['mtime']))}")
-            lb.pack(fill="both", expand=True, padx=6)
+            ttk.Label(win, text="가져올 녹화를 고르세요 (최신 날짜가 위, 여러 개 선택 가능)\n"
+                      "폰 기록이 연결된 녹화는 폰 기록도 같이 와요.", padding=6).pack(anchor="w")
+            box = ttk.Frame(win)
+            box.pack(fill="both", expand=True, padx=6)
+            lb = tk.Listbox(box, selectmode="extended", width=60, height=min(18, len(names)), font=self.log_font)
+            sb = ttk.Scrollbar(box, orient="vertical", command=lb.yview)
+            lb.configure(yscrollcommand=sb.set)
+            lb.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            for n in names:
+                lb.insert("end", f"{n}   {files[n] / 1e6:.1f} MB")
             lb.selection_set(0)
 
             def ok():
-                names = [files[i]["name"] for i in lb.curselection()]
+                picked = [names[i] for i in lb.curselection()]
                 win.destroy()
-                self._download_many(names)
+                if picked:
+                    self._gh_download(picked, files)
             ttk.Button(win, text="노트북으로 가져오기", command=ok).pack(pady=6)
 
-        self._bg(lambda: self._pi_call("GET", "/status?since=999999999", timeout=3), got)
+        self._bg(github_download.list_files, got)
 
-    def _download_many(self, names):
-        """파일을 하나씩 차례로 가져옴"""
-        if names:
-            self.pi_download(names[0], after=lambda: self._download_many(names[1:]))
+    def _gh_download(self, names, files):
+        self.gh_getting = True
+        self.log(f"[깃허브] {len(names)}개 가져오는 중…")
+
+        def work():
+            msgs, last = [], None
+            for n in names:
+                msgs.append(f"가져오는 중 · {n}")
+                last = github_download.download(n, files, emit=msgs.append)
+            return last, msgs
+
+        def done(res):
+            self.gh_getting = False
+            if isinstance(res, Exception):
+                self.log(f"[깃허브] 가져오지 못했어요 · {res}", "err")
+                messagebox.showwarning("깃허브에서 가져오기", f"가져오지 못했어요.\n{res}", parent=self.root)
+                return
+            last, msgs = res
+            for m in msgs:
+                self.log("[깃허브] " + m.strip(), "ok" if "✔" in m else None)
+            self.log("[깃허브] 가져오기 끝 · 녹화 목록에서 골라 2D·3D를 만들어요", "ok")
+            if last:
+                self.home_path = last
+                if self.page == "home":
+                    self.refresh_home(select=last)
+        self._bg(work, done)
 
     def pi_update(self):
         if not messagebox.askyesno("파이 코드 업데이트", "파이에서 git pull로 최신 코드를 받아요.\n"
