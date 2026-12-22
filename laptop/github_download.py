@@ -12,10 +12,12 @@ import argparse
 import filecmp
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -63,11 +65,50 @@ def list_files():
             and os.path.basename(t["path"]) not in SKIP}
 
 
+# 고르는 창의 종류 (이 순서로 보여요)
+KINDS = ("녹화 원본", "실시간 녹화", "폰 기록", "2D 지도", "경로", "3D", "기타")
+RECORDING_KINDS = KINDS[:2]
+
+
+def kind_of(path):
+    """파일 종류. 고를 필요가 없는 파일(.imu.json, 50 MiB씩 나눈 조각)은 None"""
+    name = os.path.basename(path).lower()
+    if name.endswith(".imu.json") or re.search(r"[.]part[0-9]+$", name):
+        return None
+    if _is_phone(name):
+        return "폰 기록"
+    if name.endswith("_traj.csv"):
+        return "경로"
+    if "_3d" in name or name.endswith(".ply"):
+        return "3D"
+    if re.search(r"_map[.](csv|png)$|_compare[.]html$", name):
+        return "2D 지도"
+    if name.endswith(".csv"):
+        return "실시간 녹화" if name.startswith("live_") else "녹화 원본"
+    return "기타"
+
+
+def search(files, kinds=None, text="", ext=None):
+    """종류와 검색어로 거르기 (최신 날짜가 위). 검색어는 띄어 쓰면 모두 들어간 것만, 날짜·폴더 이름으로도 찾아요."""
+    words = unicodedata.normalize("NFC", text).lower().split()
+    out = []
+    for p in files:
+        kind = kind_of(p)
+        if kind is None or (kinds and kind not in kinds) or (ext and not p.lower().endswith(ext)):
+            continue
+        hay = unicodedata.normalize("NFC", f"{p} {kind}").lower()
+        if all(w in hay for w in words):
+            out.append(p)
+    # 날짜는 최신이 위, 같은 날짜 안에서는 이름순 (ptest9 다음 ptest10)
+    out.sort(key=lambda p: [(0, int(x), "") if x.isdigit() else (1, 0, x)
+                            for x in re.split(r"([0-9]+)", os.path.basename(p).lower()) if x])
+    out.sort(key=lambda p: p.split("/")[0], reverse=True)
+    return out
+
+
 def recordings(files):
     """고를 수 있는 녹화 목록 (최신 날짜가 위). 폰 기록과 .imu.json은 녹화를 고르면 같이 와요."""
-    out = [p for p in files if p.endswith(".csv") and not _is_phone(os.path.basename(p))
-           and not p.endswith(("_map.csv", "_traj.csv"))]  # 결과 파일은 빼고 녹화 원본만
-    return sorted(out, key=lambda p: (p.split("/")[0], p), reverse=True)
+    return search(files, RECORDING_KINDS)
 
 
 def _fetch(path, dest_dir):
@@ -84,7 +125,9 @@ def _fetch(path, dest_dir):
             if filecmp.cmp(target, tmp, shallow=False):
                 os.remove(tmp)
                 return target, "이미 같은 파일이 있어요"
-            stem, ext = (name[:-9], ".imu.json") if name.endswith(".imu.json") else os.path.splitext(name)
+            # 시각은 _map.csv 같은 끝 이름 앞에 넣는다 (끝 이름으로 종류를 알아보기 때문)
+            m = re.search(r"([.]imu[.]json|[.]phone[.]csv|(_3d)?_compare[.]html|_(map|traj|3d)[.][a-z]+|[.][^.]+)$", name)
+            stem, ext = (name[:m.start()], m[0]) if m else (name, "")
             tag = time.strftime("%H%M%S")
             target = os.path.join(dest_dir, f"{stem}_{tag}{ext}")
             n = 1
@@ -100,13 +143,16 @@ def _fetch(path, dest_dir):
 
 
 def download(path, files=None, emit=print):
-    """녹화 하나와 딸린 파일(.imu.json, 폰 기록)을 받기. 반환: 받은 녹화의 노트북 경로"""
+    """파일 하나를 받기. 녹화면 딸린 파일(.imu.json, 폰 기록)도 같이. 반환: 받은 파일의 노트북 경로"""
     files = list_files() if files is None else files
     if path not in files:
         raise DownloadError(f"깃허브에 {path} 이(가) 없어요.")
     data = os.path.join(ROOT, "data")
-    walk, note = _fetch(path, data)
+    kind = kind_of(path)
+    walk, note = _fetch(path, os.path.join(data, "phone") if kind == "폰 기록" else data)
     emit(f"  ✔ {os.path.relpath(walk, ROOT)} {note}".rstrip())
+    if kind not in RECORDING_KINDS:
+        return walk
     link = path[:-4] + ".imu.json"
     if link in files:
         if os.path.basename(walk) != os.path.basename(path):  # 새 이름으로 받았으면 연결이 어긋남
