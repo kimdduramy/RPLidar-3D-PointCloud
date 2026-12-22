@@ -498,6 +498,8 @@ class App:
         self.gh_busy = self.gh_again = False
         self.gh_live_path = None
         self.gh_cancel = threading.Event()
+        self.gh_getting = False
+        self.gh_files = (0, None)  # 깃허브 파일 목록 (받은 시각, 목록)
         self._build()
         self._load_tab_settings()
         root.after(5000, self._gh_tick)
@@ -658,20 +660,20 @@ class App:
         self.show_page(self.work_back)
 
     # ------------------------------------------------ 공용: 파일 고르기 줄
-    def _file_row(self, parent, row, label, var, values_fn, filetypes, on_pick=None, width=40):
+    def _file_row(self, parent, row, label, var, values_fn, filetypes, on_pick=None, width=40,
+                  kinds=github_download.RECORDING_KINDS):
         ttk.Label(parent, text=label, font=self.bold_font).grid(row=row, column=0, sticky="w", pady=3)
         cb = ttk.Combobox(parent, textvariable=var, values=values_fn(), width=width)
         cb.grid(row=row, column=1, sticky="we", pady=3)
         cb.configure(postcommand=lambda: cb.configure(values=values_fn()))
 
+        def picked(p):
+            var.set(rel(p))
+            if on_pick:
+                on_pick()
+
         def browse():
-            start = os.path.dirname(absp(var.get())) if var.get() else self.settings.get("last_dir") or ROOT
-            p = filedialog.askopenfilename(parent=self.root, initialdir=start, filetypes=filetypes)
-            if p:
-                var.set(rel(p))
-                self.settings["last_dir"] = os.path.dirname(p)
-                if on_pick:
-                    on_pick()
+            self.gh_pick(kinds, picked, ext=".csv", filetypes=filetypes)
 
         ttk.Button(parent, text="찾아보기…", command=browse).grid(row=row, column=2, padx=4)
         if on_pick:
@@ -686,7 +688,14 @@ class App:
             csv = link.with_suffix("").with_suffix(".csv")
             if csv.is_file():
                 names.add(rel(str(csv)))
+        # 깃허브에서 받거나 직접 고른 녹화는 이름이 규칙과 달라도(ptest5, live_…) 계속 보여 준다.
+        names.update(p for p in self.settings.get("picked_recordings", []) if os.path.isfile(absp(p)))
         return sorted(names)
+
+    def _remember_recording(self, path):
+        seen = self.settings.setdefault("picked_recordings", [])
+        if rel(path) not in seen:
+            seen.append(rel(path))
 
     def _trajs(self):
         return find_files(lambda f: f.lower().endswith("_traj.csv"), self.settings.get("last_dir"))
@@ -832,9 +841,8 @@ class App:
         lb = ttk.Frame(left)
         lb.pack(side="bottom", fill="x", pady=8)
         lb.columnconfigure((0, 1), weight=1, uniform="lb")
-        ttk.Button(lb, text="깃허브에서 가져오기…", command=self.gh_pick_files).grid(row=0, column=0, sticky="we")
-        ttk.Button(lb, text="다른 파일 열기…", command=self._home_open_file).grid(row=0, column=1, sticky="we",
-                                                                         padx=(6, 0))
+        ttk.Button(lb, text="깃허브에서 가져오기…", command=self.gh_pick_files).grid(
+            row=0, column=0, columnspan=2, sticky="we")
         ttk.Button(lb, text="모든 결과 파일 보기", command=lambda: self.goto(self.tabres)).grid(
             row=1, column=0, columnspan=2, sticky="we", pady=(6, 0))
         tv = ttk.Treeview(left, columns=("info",), show="tree headings", selectmode="browse", style="Rec.Treeview")
@@ -971,7 +979,7 @@ class App:
         self.home_replay_btn.configure(state="normal" if path and os.path.isfile(path) else "disabled")
         if path is None or not os.path.isfile(path):
             self.home_title.configure(text="아직 녹화 파일이 없어요")
-            self.home_sub.configure(text="오른쪽 위 [● 새 녹화 시작]을 누르거나, 왼쪽 아래 [다른 파일 열기…]로 골라요.")
+            self.home_sub.configure(text="오른쪽 위 [● 새 녹화 시작]을 누르거나, 왼쪽 아래 [깃허브에서 가져오기…]로 받아요.")
             self.home_cards.pack_forget()
             self.home_preview.show(None, "", "")
             return
@@ -1049,19 +1057,6 @@ class App:
             self.live_stop()
         else:
             self.live_start()
-
-    def _home_open_file(self):
-        start = self.settings.get("last_dir") or os.path.join(ROOT, "data")
-        p = filedialog.askopenfilename(parent=self.root, initialdir=start,
-                                       filetypes=[("녹화 파일", "*.csv"), ("모든 파일", "*.*")])
-        if not p:
-            return
-        self.settings["last_dir"] = os.path.dirname(p)
-        self.refresh_home()
-        if not self.home_tv.exists(os.path.abspath(p)):  # walk로 시작하지 않는 이름도 이번에는 보여 줌
-            self.home_tv.insert("", 0, iid=os.path.abspath(p), text=os.path.basename(p),
-                                values=(self._rec_info(p)["label"],))
-        self.home_tv.selection_set(os.path.abspath(p))
 
     # ------------------------------------------------ 녹화 화면 (실시간 지도)
     def _page_record(self, parent):
@@ -2214,72 +2209,161 @@ class App:
             self.refresh_home(select=path)
 
     def gh_pick_files(self):
-        """깃허브 recordings 브랜치에 올라간 녹화를 골라서 노트북 data/로 받기 (토큰 필요 없음)"""
-        if getattr(self, "gh_getting", False):
+        """녹화 목록 화면: 여러 개를 골라 받고, 받은 녹화를 목록에서 골라 둔다"""
+        def got(path):
+            if github_download.kind_of(path) in github_download.RECORDING_KINDS:
+                self.home_path = path
+            if self.page == "home":
+                self.refresh_home()
+        self.gh_pick(None, got, multi=True, first="녹화 원본", filetypes=[("녹화 파일", "*.csv"), ("모든 파일", "*.*")])
+
+    def gh_pick_results(self):
+        self.gh_pick(("2D 지도", "경로", "3D"), lambda _p: self.refresh_results(), multi=True)
+
+    def gh_pick(self, kinds, on_pick, multi=False, first=None, ext=None, filetypes=(("모든 파일", "*.*"),)):
+        """깃허브 파일 고르기 창 (토큰 필요 없음). 받은 뒤 on_pick(노트북 경로)를 부른다.
+        kinds: 고를 수 있는 종류 (None = 전부), first: 처음에 골라 둘 종류"""
+        if self.gh_getting:
+            self.log("[깃허브] 아직 받는 중이에요. 끝난 뒤 다시 눌러 주세요.", "warn")
+            return
+        when, files = self.gh_files
+        if files and time.monotonic() - when < 300:  # 5분 안에는 받아 둔 목록을 쓴다 (한 시간 60번 제한)
+            self._gh_window(files, kinds, on_pick, multi, first, ext, filetypes)
             return
         self.gh_getting = True
-        self.log("[깃허브] 녹화 목록 받는 중…")
+        self.log("[깃허브] 파일 목록 받는 중…")
 
-        def got(files):
+        def got(res):
             self.gh_getting = False
-            if isinstance(files, Exception):
-                self.log(f"[깃허브] 목록을 받지 못했어요 · {files}", "err")
-                messagebox.showwarning("깃허브에서 가져오기", f"목록을 받지 못했어요.\n{files}", parent=self.root)
+            if isinstance(res, Exception):
+                self.log(f"[깃허브] 목록을 받지 못했어요 · {res}", "warn")
+                if messagebox.askyesno("깃허브에서 가져오기", f"목록을 받지 못했어요.\n{res}\n\n"
+                                       "대신 이 노트북에 있는 파일에서 고를까요?", parent=self.root):
+                    self._local_pick(on_pick, filetypes)
                 return
-            names = github_download.recordings(files)
-            if not names:
-                messagebox.showinfo("깃허브에서 가져오기", "깃허브에 녹화 파일이 없어요.", parent=self.root)
-                return
-            win = tk.Toplevel(self.root)
-            win.title("깃허브 녹화 파일")
-            win.transient(self.root)
-            ttk.Label(win, text="가져올 녹화를 고르세요 (최신 날짜가 위, 여러 개 선택 가능)\n"
-                      "폰 기록이 연결된 녹화는 폰 기록도 같이 와요.", padding=6).pack(anchor="w")
-            box = ttk.Frame(win)
-            box.pack(fill="both", expand=True, padx=6)
-            lb = tk.Listbox(box, selectmode="extended", width=60, height=min(18, len(names)), font=self.log_font)
-            sb = ttk.Scrollbar(box, orient="vertical", command=lb.yview)
-            lb.configure(yscrollcommand=sb.set)
-            lb.pack(side="left", fill="both", expand=True)
-            sb.pack(side="right", fill="y")
-            for n in names:
-                lb.insert("end", f"{n}   {files[n] / 1e6:.1f} MB")
-            lb.selection_set(0)
-
-            def ok():
-                picked = [names[i] for i in lb.curselection()]
-                win.destroy()
-                if picked:
-                    self._gh_download(picked, files)
-            ttk.Button(win, text="노트북으로 가져오기", command=ok).pack(pady=6)
-
+            self.gh_files = (time.monotonic(), res)
+            self._gh_window(res, kinds, on_pick, multi, first, ext, filetypes)
         self._bg(github_download.list_files, got)
 
-    def _gh_download(self, names, files):
+    def _local_pick(self, on_pick, filetypes):
+        start = self.settings.get("last_dir") or os.path.join(ROOT, "data")
+        p = filedialog.askopenfilename(parent=self.root, initialdir=start, filetypes=list(filetypes))
+        if p:
+            self.settings["last_dir"] = os.path.dirname(p)
+            self._picked_file(p, on_pick)
+
+    def _picked_file(self, path, on_pick):
+        if path.lower().endswith(".csv") and github_download.kind_of(path) in github_download.RECORDING_KINDS:
+            self._remember_recording(path)
+        on_pick(path)
+
+    def _gh_window(self, files, kinds, on_pick, multi, first, ext, filetypes):
+        win = tk.Toplevel(self.root)
+        win.title("깃허브에서 가져오기")
+        win.transient(self.root)
+        win.geometry("760x520")
+        asked, kinds = kinds, kinds or github_download.KINDS
+        counts = {k: len(github_download.search(files, (k,), ext=ext)) for k in kinds}
+        kinds = [k for k in kinds if counts[k]]
+        kind = tk.StringVar(value=first if first in kinds else "전체")
+        text = tk.StringVar()
+
+        top = ttk.Frame(win, padding=(8, 8, 8, 4))
+        top.pack(fill="x")
+        ttk.Label(top, text="종류", font=self.bold_font).pack(side="left", padx=(0, 6))
+        for k in (["전체"] if len(kinds) != 1 else []) + kinds:
+            n = sum(counts.values()) if k == "전체" else counts[k]
+            ttk.Radiobutton(top, text=f"{k} {n}", value=k if len(kinds) != 1 else "전체", variable=kind).pack(
+                side="left", padx=3)
+        row = ttk.Frame(win, padding=(8, 0, 8, 6))
+        row.pack(fill="x")
+        ttk.Label(row, text="검색", font=self.bold_font).pack(side="left", padx=(0, 6))
+        entry = ttk.Entry(row, textvariable=text)
+        entry.pack(side="left", fill="x", expand=True)
+        ttk.Label(row, text="이름이나 날짜 (예: walk 12-16)", foreground="#555").pack(side="left", padx=(8, 0))
+
+        foot = ttk.Frame(win, padding=8)
+        foot.pack(side="bottom", fill="x")
+        state = ttk.Label(foot, text="", foreground="#555")
+        state.pack(side="left")
+        box = ttk.Frame(win, padding=(8, 0))
+        box.pack(fill="both", expand=True)
+        cols = ("name", "kind", "date", "size")
+        tv = ttk.Treeview(box, columns=cols, show="headings", selectmode="extended" if multi else "browse")
+        for c, t, w in zip(cols, ("이름", "종류", "날짜", "크기"), (360, 110, 110, 90)):
+            tv.heading(c, text=t, anchor="w")
+            tv.column(c, width=w, anchor="w", stretch=c == "name")
+        sb = ttk.Scrollbar(box, command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        tv.pack(fill="both", expand=True)
+
+        def fill(*_):
+            tv.delete(*tv.get_children())
+            want = kinds if kind.get() == "전체" else (kind.get(),)
+            names = github_download.search(files, want, text.get(), ext) if kinds else []
+            for n in names:
+                tv.insert("", "end", iid=n, values=(os.path.basename(n), github_download.kind_of(n),
+                                                    n.split("/")[0], f"{files[n] / 1e6:.1f} MB"))
+            if names:
+                tv.selection_set(names[0])
+            get_btn.configure(state="normal" if names else "disabled")
+            state.configure(text=f"{len(names)}개" + (" · Ctrl을 누르고 여러 개 선택" if multi and names else ""))
+
+        def ok(*_):
+            picked = list(tv.selection())
+            if picked:
+                win.destroy()
+                self._gh_download(picked, files, on_pick)
+
+        def reload():
+            win.destroy()
+            self.gh_files = (0, None)
+            self.gh_pick(asked, on_pick, multi, first, ext, filetypes)
+
+        def local():
+            win.destroy()
+            self._local_pick(on_pick, filetypes)
+
+        get_btn = ttk.Button(foot, text="가져오기", command=ok)
+        get_btn.pack(side="right")
+        ttk.Button(foot, text="이 노트북에서 찾기…", command=local).pack(side="right", padx=6)
+        ttk.Button(foot, text="목록 새로 고침", command=reload).pack(side="right")
+        kind.trace_add("write", fill)
+        text.trace_add("write", fill)
+        tv.bind("<Double-1>", lambda e: ok() if tv.identify_row(e.y) else None)
+        entry.bind("<Return>", ok)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        fill()
+        entry.focus_set()
+
+    def _gh_download(self, names, files, on_pick):
         self.gh_getting = True
         self.log(f"[깃허브] {len(names)}개 가져오는 중…")
 
         def work():
-            msgs, last = [], None
+            msgs, paths, error = [], [], None
             for n in names:
                 msgs.append(f"가져오는 중 · {n}")
-                last = github_download.download(n, files, emit=msgs.append)
-            return last, msgs
+                try:
+                    paths.append(github_download.download(n, files, emit=msgs.append))
+                except (OSError, github_download.DownloadError) as e:  # 앞에서 받은 파일은 그대로 쓴다
+                    error = e
+                    break
+            return paths, msgs, error
 
         def done(res):
             self.gh_getting = False
-            if isinstance(res, Exception):
-                self.log(f"[깃허브] 가져오지 못했어요 · {res}", "err")
-                messagebox.showwarning("깃허브에서 가져오기", f"가져오지 못했어요.\n{res}", parent=self.root)
-                return
-            last, msgs = res
+            paths, msgs, error = ([], [], res) if isinstance(res, Exception) else res
             for m in msgs:
                 self.log("[깃허브] " + m.strip(), "ok" if "✔" in m else None)
-            self.log("[깃허브] 가져오기 끝 · 녹화 목록에서 골라 2D·3D를 만들어요", "ok")
-            if last:
-                self.home_path = last
-                if self.page == "home":
-                    self.refresh_home(select=last)
+            for p in paths:
+                self._picked_file(p, on_pick)
+            if error:
+                self.log(f"[깃허브] 가져오지 못했어요 · {error}", "err")
+                messagebox.showwarning("깃허브에서 가져오기", f"가져오지 못했어요.\n{error}", parent=self.root)
+            else:
+                self.log(f"[깃허브] 가져오기 끝 · {len(paths)}개", "ok")
         self._bg(work, done)
 
     def pi_update(self):
@@ -2567,8 +2651,9 @@ class App:
         if mode == "3d":
             self.imu_toggle3d = toggle
             self.imu_box3d = box
-        self._file_row(box, 1, "폰 CSV", phone, lambda: find_files(lambda n: n.startswith("phone_")
-                       and n.endswith(".csv")), [("센서 기록", "*.csv")])
+        self._file_row(box, 1, "폰 CSV", phone, lambda: find_files(lambda n: n.endswith(".csv")
+                       and (n.startswith("phone_") or n.endswith(".phone.csv"))), [("센서 기록", "*.csv")],
+                       kinds=("폰 기록",))
         ttk.Label(box, text="시작 시차(초)").grid(row=2, column=0, sticky="w")
         entry = ttk.Frame(box)
         entry.grid(row=2, column=1, columnspan=2, sticky="w")
@@ -2729,7 +2814,7 @@ class App:
         self.route_box.grid(row=2, column=0, columnspan=3, sticky="we")
         self.route_box.columnconfigure(1, weight=1)
         self._file_row(self.route_box, 0, "위치(경로) 파일", self.poses3d, self._trajs,
-                       [("경로 파일", "*_traj.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")])
+                       [("경로 파일", "*_traj.csv"), ("CSV", "*.csv"), ("모든 파일", "*.*")], kinds=("경로",))
         self.single_hint = self._hint(f, "수평 녹화 없이 기울인 파일과 같은 때의 LiDAR IMU 기록으로 "
                                       "경로를 추정해요. 태블릿을 가로로 고정한 녹화도 쓸 수 있어요.", 460)
         self.single_hint.grid(row=3, column=0, columnspan=3, sticky="w")
@@ -2741,7 +2826,7 @@ class App:
         self.floor_box.columnconfigure(1, weight=1)
         self._file_row(self.floor_box, 0, "2D 지도", self.floor_map,
                        lambda: find_files(lambda n: n.lower().endswith("_map.csv"), self.settings.get("last_dir")),
-                       [("2D 지도", "*_map.csv"), ("CSV", "*.csv")], width=24)
+                       [("2D 지도", "*_map.csv"), ("CSV", "*.csv")], width=24, kinds=("2D 지도",))
         ttk.Button(self.floor_box, text="비우기", command=lambda: self.floor_map.set("")).grid(row=0, column=3)
         self._hint(self.floor_box, "같은 공간의 *_map.csv가 있으면 골라요. 비워도 3D를 만들 수 있어요. "
                    "벽에 맞춰 배치하고 3D 뷰어에서 조절할 수 있어요.", 440).grid(
@@ -2965,6 +3050,7 @@ class App:
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=6)
         ttk.Button(bar, text="새로 고침", command=self.refresh_results).pack(side="left")
+        ttk.Button(bar, text="깃허브에서 가져오기…", command=self.gh_pick_results).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="폴더 열기", command=self.open_result_folder).pack(side="left", padx=6)
         ttk.Label(bar, text="두 번 누르기: 그림은 미리보기, html은 브라우저, csv는 탐색기", foreground="#555").pack(
             side="left", padx=6)
